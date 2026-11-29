@@ -1,0 +1,14 @@
+# macOS and Xcode
+.DS_Store
+._*
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+
+# Local signing, build exports and personal backups
+*.ipa
+*.xcarchive
+*.mobileprovision
+*.p12
+*.zip
