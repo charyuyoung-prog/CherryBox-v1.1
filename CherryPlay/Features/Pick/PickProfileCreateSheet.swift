@@ -23,6 +23,7 @@ struct PickProfileCreateSheet: View {
     @State private var roleCV: WorkRoleCV.Assignment?
     @State private var pickingImage = false
     @State private var imageTask: Task<Void, Never>?
+    @State private var localThumbnail: DecodedArtworkThumbnail?
     @State private var localImage: PreparedWorkArtwork?
     @State private var selectedImageURL: URL?
     @State private var folderImages: [URL] = []
@@ -167,8 +168,11 @@ struct PickProfileCreateSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     Group {
-                        if let localImage {
-                            LocalArtwork(url: localImage.file, maximumPixels: 320)
+                        if let localThumbnail {
+                            Image(uiImage: UIImage(cgImage: localThumbnail.image))
+                                .resizable().scaledToFill()
+                                .frame(width: 80, height: 80)
+                                .artworkPrivacy()
                         } else {
                             PickPortrait(cover: nil, silhouette: portrait, builtinAdjustment: portraitAdjustment)
                         }
@@ -179,20 +183,21 @@ struct PickProfileCreateSheet: View {
                     Text(localImage?.filename ?? "内置头像")
                         .font(.subheadline).foregroundStyle(theme.palette.secondaryText)
                         .lineLimit(2)
-                    if imageTask != nil { ProgressView().accessibilityLabel("正在处理图片") }
                 }
                 if requiredWork != nil {
                     Divider()
                     folderPortraitChoices
                 }
                 HStack(spacing: 8) {
-                    Button { pickingImage = true } label: {
+                    Button { if imageTask == nil { pickingImage = true } } label: {
                         WorkEditorSecondaryLabel("选择本地图片", symbol: "photo")
                     }
                     Button {
+                        guard imageTask == nil else { return }
                         if let localImage {
                             WorkArtworkUpdateStore.discard(localImage)
                             self.localImage = nil
+                            localThumbnail = nil
                             selectedImageURL = nil
                             editingBuiltinPortrait = true
                         } else {
@@ -201,7 +206,7 @@ struct PickProfileCreateSheet: View {
                     } label: {
                         WorkEditorSecondaryLabel(editingBuiltinPortrait ? "收起内置头像" : "内置头像")
                     }
-                }.buttonStyle(.plain).disabled(imageTask != nil)
+                }.buttonStyle(.plain)
                 if editingBuiltinPortrait {
                     PickPortraitChoices(choice: $portrait, adjustment: $portraitAdjustment)
                 }
@@ -221,7 +226,6 @@ struct PickProfileCreateSheet: View {
             Text("暂无可选图片").font(.caption).foregroundStyle(theme.palette.secondaryText)
         } else {
             WorkArtworkChoices(images: folderImages, selected: selectedImageURL, onSelect: loadImage)
-                .disabled(imageTask != nil)
         }
     }
 
@@ -251,17 +255,30 @@ struct PickProfileCreateSheet: View {
     }
 
     private func loadImage(_ url: URL) {
+        guard imageTask == nil, !saving else { return }
         error = nil
         imageTask = Task {
             defer { imageTask = nil }
             let worker = Task.detached(priority: .userInitiated) { try WorkArtworkUpdateStore.prepare(url) }
             do {
                 let prepared = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-                guard !Task.isCancelled else { WorkArtworkUpdateStore.discard(prepared); return }
-                WorkArtworkUpdateStore.discard(localImage)
-                localImage = prepared
-                selectedImageURL = url
-                editingBuiltinPortrait = false
+                var adopted = false
+                defer { if !adopted { WorkArtworkUpdateStore.discard(prepared) } }
+                let input = ArtworkLoadInput(url: prepared.file, pixels: 320)
+                guard let request = await input.request(),
+                      let thumbnail = await ArtworkThumbnailCache.load(request) else { throw WorkArtworkUpdateError.format }
+                guard !Task.isCancelled else { return }
+                let previous = localImage
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    localImage = prepared
+                    localThumbnail = thumbnail
+                    selectedImageURL = url
+                    editingBuiltinPortrait = false
+                }
+                adopted = true
+                WorkArtworkUpdateStore.discard(previous)
             } catch is CancellationError { }
             catch { self.error = error.localizedDescription }
         }

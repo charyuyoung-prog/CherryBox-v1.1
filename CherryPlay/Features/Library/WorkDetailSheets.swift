@@ -137,7 +137,7 @@ struct WorkDetailSheet: View {
             .sheet(isPresented: $managesCircles) { WorkCircleEditor(work: work, overview: overview) { dismiss() } }
             .sheet(isPresented: $managesCV) { WorkCVEditor(work: work, overview: overview) }
             .sheet(isPresented: $reviewsMetadata) { WorkMetadataReviewSheet(work: work, overview: overview) { dismiss() } }
-            .sheet(isPresented: $updatesArtwork) { WorkArtworkUpdateSheet(work: work, overview: overview) { dismiss() } }
+            .sheet(isPresented: $updatesArtwork) { WorkArtworkUpdateSheet(work: work, overview: overview) }
             .sheet(isPresented: $editsTitle) { WorkTitleEditor(work: work, overview: overview) }
             .sheet(isPresented: $editsBasic) { WorkBasicInfoEditor(work: work, overview: overview) { dismiss() } }
             .sheet(isPresented: $editsSynopsis) { WorkIntroductionEditor(work: work, overview: overview, kind: .synopsis) { dismiss() } }

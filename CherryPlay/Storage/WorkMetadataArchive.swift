@@ -151,6 +151,11 @@ nonisolated struct WorkMetadataArchive: Codable, Sendable {
         result.coverSelectionFrozen = coverSelectionFrozen == true
         result.coverImage = coverImage ?? live.coverImage
         if let reference = result.coverImage {
+            if let root, let source = result.cover,
+               source.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/"),
+               !result.artwork.contains(source) {
+                result.artwork.append(source)
+            }
             // 即使关联目录为空或已移动，也只显示档案选定的图；缺副本时不换成别的源图。
             result.cover = try? reference.url()
         }

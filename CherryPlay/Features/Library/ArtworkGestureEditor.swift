@@ -9,6 +9,7 @@ struct ArtworkGestureEditor: View {
     let horizontal: Double
     let vertical: Double
     @Binding var adjustment: ArtworkAdjustment?
+    var preparedThumbnail: DecodedArtworkThumbnail? = nil
     var onBaseChange: ((ArtworkAdjustment?) -> Void)? = nil
     @State private var original: CGSize?
     @GestureState private var delta = Delta()
@@ -19,7 +20,8 @@ struct ArtworkGestureEditor: View {
     }
     var body: some View {
         GeometryReader { geometry in
-            let base = adjustment ?? original.map {
+            let imageSize = preparedThumbnail.map { CGSize(width: $0.image.width, height: $0.image.height) } ?? original
+            let base = adjustment ?? imageSize.map {
                 ArtworkAdjustment.legacy(turns: turns, zoom: zoom, horizontal: horizontal, vertical: vertical,
                                          original: $0, viewport: geometry.size)
             }
@@ -30,7 +32,7 @@ struct ArtworkGestureEditor: View {
             let preview = (adjustment != nil || changed)
                 ? (delta.rotation == 0 ? transformed : transformed?.snappingRotation()) : nil
             LiveArtworkPreview(url: url, turns: turns, zoom: zoom, horizontal: horizontal, vertical: vertical,
-                               adjustment: preview, builtinAsset: builtinAsset, onImageSize: { original = $0 })
+                               adjustment: preview, builtinAsset: builtinAsset, preparedThumbnail: preparedThumbnail, onImageSize: { original = $0 })
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .simultaneously(with: MagnifyGesture())

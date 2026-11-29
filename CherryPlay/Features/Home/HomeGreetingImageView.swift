@@ -38,6 +38,7 @@ struct LiveArtworkPreview: View {
     let vertical: Double
     var adjustment: ArtworkAdjustment? = nil
     var builtinAsset: String? = nil
+    var preparedThumbnail: DecodedArtworkThumbnail? = nil
     var onImageSize: ((CGSize) -> Void)? = nil
     @State private var builtinThumbnail: DecodedArtworkThumbnail?
     @State private var loadedBuiltinAsset: String?
@@ -56,7 +57,7 @@ struct LiveArtworkPreview: View {
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
                 theme.palette.surface
-                if let thumbnail = builtinAsset != nil ? displayedBuiltin : (loadedInput == input ? thumbnail : nil) {
+                if let thumbnail = builtinAsset != nil ? displayedBuiltin : (preparedThumbnail ?? (loadedInput == input ? thumbnail : nil)) {
                     let original = CGSize(width: thumbnail.image.width, height: thumbnail.image.height)
                     if let adjustment {
                         let scale = adjustment.scale(original: original, viewport: geometry.size)
@@ -89,8 +90,15 @@ struct LiveArtworkPreview: View {
             onImageSize?(CGSize(width: image.width, height: image.height))
         }
         .task(id: input) {
-            thumbnail = nil; loadedInput = nil; finished = false
-            guard let request = await input.request(), !Task.isCancelled else { finished = true; return }
+            thumbnail = nil; loadedInput = nil
+            guard preparedThumbnail == nil else { return }
+            finished = false
+            let request = await input.request()
+            guard !Task.isCancelled else { return }
+            guard let request else {
+                thumbnail = nil; loadedInput = nil; finished = true
+                return
+            }
             let result = await ArtworkThumbnailCache.load(request)
             guard !Task.isCancelled else { return }
             thumbnail = result; loadedInput = input; finished = true
