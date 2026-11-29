@@ -6,6 +6,7 @@ struct LocalArtwork: View {
     var fit = false
     var maximumPixels = 1200
     var placement: PlayerArtworkPlacement? = nil
+    var hidesPlaceholderWhileLoading = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.appTheme) private var theme
     @State private var thumbnail: DecodedArtworkThumbnail?
@@ -45,7 +46,7 @@ struct LocalArtwork: View {
                         .aspectRatio(contentMode: fit ? .fit : .fill)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                     }
-                } else {
+                } else if !hidesPlaceholderWhileLoading || input.url == nil || loadedInput == input {
                     Image(systemName: "photo").font(.largeTitle)
                         .foregroundStyle(theme.palette.accent.opacity(0.5))
                 }
@@ -61,7 +62,12 @@ struct LocalArtwork: View {
                 let maker = Task.detached(priority: .userInitiated) {
                     ArtworkThumbnailRequest(url: url, maximumPixels: pixels, crop: nil, version: input.version)
                 }
-                guard let request = await maker.value, !Task.isCancelled else { return }
+                let preparedRequest = await maker.value
+                guard !Task.isCancelled else { return }
+                guard let request = preparedRequest else {
+                    thumbnail = nil; loadedRequest = nil; loadedInput = input
+                    return
+                }
                 if loadedRequest == request, thumbnail != nil { loadedInput = input; return }
                 if let hit = ArtworkThumbnailCache.displayed(request) { thumbnail = hit; loadedRequest = request; loadedInput = input }
                 let decoded = await ArtworkThumbnailCache.load(request)

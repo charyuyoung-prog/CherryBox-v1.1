@@ -175,10 +175,19 @@ struct ContentView: View {
         .environment(\.deletedPickTags, tags.deleted)
         .environment(\.pickTagLibrary, tags.definitions)
         .environment(player)
+        .task(id: player.currentTrack?.coverURL) {
+            guard let url = player.currentTrack?.coverURL else { return }
+            let version = MediaContentChanges.shared.artworkVersion(for: url)
+            let request = await Task.detached(priority: .utility) {
+                ArtworkThumbnailRequest(url: url, maximumPixels: 1200, crop: nil, version: version)
+            }.value
+            guard let request, !Task.isCancelled else { return }
+            _ = await ArtworkThumbnailCache.load(request)
+        }
         .environment(\.showPlayer, { changeTab(to: 2) })
         .environment(\.showFloatingSubtitles, { floatingSubtitles.toggle() })
         .environment(\.floatingSubtitlesEnabled, floatingSubtitles.enabled)
-        .background(alignment: .topLeading) {
+        .overlay(alignment: .topLeading) {
             FloatingSubtitleView(controller: floatingSubtitles) { changeTab(to: 2) }
                 .environment(player)
         }

@@ -104,7 +104,8 @@ struct SubtitleCoverBackground: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
-                LocalArtwork(url: url, placement: placement == PlayerArtworkPlacement() ? nil : placement)
+                LocalArtwork(url: url, placement: placement == PlayerArtworkPlacement() ? nil : placement,
+                             hidesPlaceholderWhileLoading: true)
                     .frame(width: landscape ? geometry.size.width * 0.6 : geometry.size.width,
                            height: landscape ? geometry.size.height : geometry.size.height * 0.54)
                     .scaleEffect(1.04, anchor: .top)

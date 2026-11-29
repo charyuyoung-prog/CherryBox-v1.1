@@ -995,7 +995,8 @@ struct PlayerView: View {
     private func defaultCoverArtwork(width: CGFloat) -> some View {
         let placement = artworkDraft ?? savedArtworkPlacement
         let original = PlayerArtworkPlacement(source: placement.selectedSource, characterID: placement.characterID)
-        return LocalArtwork(url: selectedArtworkURL, placement: placement == original ? nil : placement)
+        return LocalArtwork(url: selectedArtworkURL, placement: placement == original ? nil : placement,
+                            hidesPlaceholderWhileLoading: true)
             .aspectRatio(4.0 / 3.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .mask(LinearGradient(stops: [.init(color: .white, location: 0),
@@ -1463,7 +1464,8 @@ private struct PlayerCoverBackground: View {
 
     var body: some View {
         GeometryReader { geometry in
-            LocalArtwork(url: url, placement: placement == PlayerArtworkPlacement() ? nil : placement)
+            LocalArtwork(url: url, placement: placement == PlayerArtworkPlacement() ? nil : placement,
+                             hidesPlaceholderWhileLoading: true)
                 .frame(width: geometry.size.width, height: geometry.size.height + landscapeShift * 2)
                 .offset(y: verticalOffset + landscapeShift)
                 .frame(width: geometry.size.width, height: geometry.size.height)

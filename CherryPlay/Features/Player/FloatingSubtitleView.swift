@@ -9,7 +9,8 @@ struct FloatingSubtitleView: View {
 
     var body: some View {
         SubtitlePreview(layer: controller.displayLayer)
-            .frame(width: 16, height: 9)
+            .frame(width: 160, height: 90)
+            .opacity(controller.requested && !controller.active ? 1 : 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onAppear { controller.prepare(player: player, restore: restorePlayer) }
@@ -20,16 +21,25 @@ struct FloatingSubtitleView: View {
 private struct SubtitlePreview: UIViewRepresentable {
     let layer: AVSampleBufferDisplayLayer
     func makeUIView(context: Context) -> SubtitlePreviewHost {
-        let view = SubtitlePreviewHost()
-        view.subtitleLayer = layer
-        view.layer.addSublayer(layer)
-        return view
+        SubtitlePreviewHost()
     }
-    func updateUIView(_ view: SubtitlePreviewHost, context: Context) { view.setNeedsLayout() }
+
+    func updateUIView(_ view: SubtitlePreviewHost, context: Context) {
+        view.attach(layer)
+    }
 }
 
 private final class SubtitlePreviewHost: UIView {
-    var subtitleLayer: AVSampleBufferDisplayLayer?
+    private var subtitleLayer: AVSampleBufferDisplayLayer?
+
+    func attach(_ layer: AVSampleBufferDisplayLayer) {
+        guard subtitleLayer !== layer else { return }
+        subtitleLayer?.removeFromSuperlayer()
+        subtitleLayer = layer
+        self.layer.addSublayer(layer)
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin(); CATransaction.setDisableActions(true)
