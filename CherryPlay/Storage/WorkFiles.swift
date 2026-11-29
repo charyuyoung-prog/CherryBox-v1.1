@@ -139,7 +139,7 @@ nonisolated struct LocalFile: Identifiable, Sendable {
         if isDirectory { return "folder.fill" }
         if WorkFiles.playableExtensions.contains(url.pathExtension.lowercased()) { return "waveform" }
         switch url.pathExtension.lowercased() {
-        case "srt", "vtt": return "captions.bubble"
+        case "srt", "vtt", "lrc": return "captions.bubble"
         case "jpg", "jpeg", "png", "webp": return "photo"
         default: return "doc.text"
         }

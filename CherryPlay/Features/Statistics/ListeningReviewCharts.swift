@@ -406,6 +406,7 @@ struct ListeningReviewCalendar: View {
 
     var body: some View {
         let rankingRequest = RankingRequest(day: selectedDate, revision: review?.revision)
+        let hasListening = totals[ListeningHistory.key(selectedDate), default: 0] > 0
         LibraryNavigationStack {
             ReviewCalendarScroll {
                 VStack(spacing: 18) {
@@ -421,14 +422,22 @@ struct ListeningReviewCalendar: View {
                                 Image(systemName: "chevron.right").frame(width: 44, height: 44)
                             }.accessibilityLabel("下个月").disabled(!canMoveForward)
                         }
+                        let calendar = ListeningHistory.calendar
+                        let today = calendar.startOfDay(for: Date())
+                        let selectedDay = calendar.startOfDay(for: selectedDate)
                         LazyVGrid(columns: columns, spacing: 5) {
                             ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { day in
                                 Text(day).font(.caption).foregroundStyle(theme.palette.secondaryText)
                                     .frame(maxWidth: .infinity).padding(.bottom, 5)
                             }
-                            ForEach(Array(ListeningHistory.calendarDays(in: month).enumerated()), id: \.offset) { _, date in
-                                if let date { dayCell(date) }
-                                else { Color.clear.frame(minHeight: 50).accessibilityHidden(true) }
+                            ForEach(Array(ListeningHistory.calendarDays(in: month, calendar: calendar).enumerated()), id: \.offset) { _, date in
+                                if let date {
+                                    DayCell(date: date, total: totals[ListeningHistory.key(date, calendar: calendar), default: 0],
+                                            selected: date == selectedDay, future: date > today,
+                                            selection: $selectedDate).equatable()
+                                } else {
+                                    Color.clear.frame(minHeight: 50).accessibilityHidden(true)
+                                }
                             }
                         }
                         HStack(spacing: 8) {
@@ -448,7 +457,8 @@ struct ListeningReviewCalendar: View {
                             calendarMetric(period)
                         }
                     }
-                    dailyRanking(dailyRanks?.request == rankingRequest ? dailyRanks?.ranks : nil)
+                    let ranks = dailyRanks?.request == rankingRequest ? dailyRanks?.ranks : nil
+                    dailyRanking(review != nil && !hasListening ? [] : ranks)
                 }
             }
             .background { HomeAtmosphere() }.foregroundStyle(theme.palette.primaryText)
@@ -469,7 +479,7 @@ struct ListeningReviewCalendar: View {
                 if reviewDate != selectedDate { reviewDate = selectedDate }
             }
             .task(id: rankingRequest) {
-                guard let review else { return }
+                guard let review, hasListening else { return }
                 let values = await review.secondsByWork(on: rankingRequest.day)
                 guard !Task.isCancelled else { return }
                 let candidates = values.keys.compactMap { workByID[$0] }
@@ -514,38 +524,56 @@ struct ListeningReviewCalendar: View {
         .accessibilityValue(ListeningStatistics.time(seconds))
     }
 
-    private func dayCell(_ date: Date) -> some View {
-        let total = totals[ListeningHistory.key(date), default: 0]
-        let level = ListeningHistory.heatLevel(total)
-        let selected = ListeningHistory.calendar.isDate(date, inSameDayAs: selectedDate)
-        let future = date > ListeningHistory.calendar.startOfDay(for: Date())
-        return Button { chooseDate(date) } label: {
-            VStack(spacing: 5) {
-                Text("\(ListeningHistory.calendar.component(.day, from: date))")
-                    .font(.system(.caption, design: .rounded).weight(selected ? .bold : .medium))
-                Text(future ? "—" : compactTime(total))
-                    .font(.system(size: 9)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-            }
-            .foregroundStyle(level >= 3 ? (theme == .night ? theme.palette.backgroundBottom : Color.white) : theme.palette.primaryText)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(future ? Color.clear : heatColor(level), in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? theme.palette.primaryText : .clear, lineWidth: 2)
-            }
-            .opacity(future ? 0.3 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain).disabled(future)
-            .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
-            .accessibilityValue(future ? "未来日期" : ListeningStatistics.time(total))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+    private struct DayCell: View, Equatable {
+        let date: Date
+        let total: Double
+        let selected: Bool
+        let future: Bool
+        @Binding var selection: Date
+        @Environment(\.appTheme) private var theme
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.date == rhs.date && lhs.selected == rhs.selected && lhs.future == rhs.future
+                && lhs.total == rhs.total
+        }
+
+        var body: some View {
+            let level = ListeningHistory.heatLevel(total)
+            return Button {
+                guard !selected else { return }
+                withTransaction(reviewCalendarSelectionTransaction()) { selection = date }
+            } label: {
+                VStack(spacing: 5) {
+                    Text("\(ListeningHistory.calendar.component(.day, from: date))")
+                        .font(.system(.caption, design: .rounded).weight(selected ? .bold : .medium))
+                    Text(future ? "—" : compactTime(total))
+                        .font(.system(size: 9)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                }
+                .foregroundStyle(level >= 3 ? (theme == .night ? theme.palette.backgroundBottom : Color.white) : theme.palette.primaryText)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(future ? Color.clear : listeningCalendarHeatColor(level, theme: theme), in: RoundedRectangle(cornerRadius: 9))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? theme.palette.primaryText : .clear, lineWidth: 2)
+                }
+                .opacity(future ? 0.3 : 1)
+                .contentShape(RoundedRectangle(cornerRadius: 9))
+            }.buttonStyle(.plain).disabled(future)
+                .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
+                .accessibilityValue(future ? "未来日期" : ListeningStatistics.time(total))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+        private func compactTime(_ seconds: Double) -> String {
+            guard seconds > 0 else { return "0" }
+            if seconds < 60 { return "<1m" }
+            if seconds < 3600 { return "\(Int(seconds / 60))m" }
+            return "\((seconds / 3600).formatted(.number.precision(.fractionLength(0...1))))h"
+        }
     }
     private func heatColor(_ level: Int) -> Color {
-        level == 0 ? theme.palette.secondaryText.opacity(0.07) : theme.palette.accent.opacity([0, 0.16, 0.34, 0.68, 0.95][level])
+        listeningCalendarHeatColor(level, theme: theme)
     }
-    private func compactTime(_ seconds: Double) -> String {
-        guard seconds > 0 else { return "0" }
-        if seconds < 60 { return "<1m" }
-        if seconds < 3600 { return "\(Int(seconds / 60))m" }
-        return "\((seconds / 3600).formatted(.number.precision(.fractionLength(0...1))))h"
-    }
+}
+
+private func listeningCalendarHeatColor(_ level: Int, theme: AppTheme) -> Color {
+    level == 0 ? theme.palette.secondaryText.opacity(0.07) : theme.palette.accent.opacity([0, 0.16, 0.34, 0.68, 0.95][level])
 }

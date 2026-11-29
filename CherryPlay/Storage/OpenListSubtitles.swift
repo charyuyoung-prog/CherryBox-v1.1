@@ -1,14 +1,14 @@
 import Foundation
 
-/// 与本地一致：只匹配同目录，SRT优先；兼容音轨.srt和音轨.wav.srt。
+/// 与本地一致：只匹配同目录，SRT、VTT、LRC依次优先；兼容音轨.srt和音轨.wav.srt。
 nonisolated struct OpenListSubtitleIndex {
     private let entries: [String: [OpenListEntry]]
     init(files: [OpenListEntry]) {
-        entries = Dictionary(grouping: files.filter { !$0.isDirectory && ["srt", "vtt"].contains(($0.name as NSString).pathExtension.lowercased()) }, by: Self.key)
+        entries = Dictionary(grouping: files.filter { !$0.isDirectory && ["srt", "vtt", "lrc"].contains(($0.name as NSString).pathExtension.lowercased()) }, by: Self.key)
     }
     func match(_ audio: OpenListEntry) -> OpenListEntry? {
         let directory = Array(audio.path.dropLast())
-        for type in ["srt", "vtt"] {
+        for type in ["srt", "vtt", "lrc"] {
             for base in [(audio.name as NSString).deletingPathExtension, audio.name] {
                 let path = directory + [base + "." + type]
                 if let candidates = entries[Self.key(path)], candidates.count == 1 { return candidates[0] }

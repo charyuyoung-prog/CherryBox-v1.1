@@ -283,14 +283,22 @@ struct PurchaseReviewCalendar: View {
                                 Image(systemName: "chevron.right").frame(width: 44, height: 44)
                             }.accessibilityLabel("下个月").disabled(!canMoveForward)
                         }
+                        let calendar = ListeningHistory.calendar
+                        let today = calendar.startOfDay(for: Date())
+                        let selectedDay = calendar.startOfDay(for: selectedDate)
                         LazyVGrid(columns: columns, spacing: 5) {
                             ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { day in
                                 Text(day).font(.caption).foregroundStyle(theme.palette.secondaryText)
                                     .frame(maxWidth: .infinity).padding(.bottom, 5)
                             }
-                            ForEach(Array(ListeningHistory.calendarDays(in: month).enumerated()), id: \.offset) { _, date in
-                                if let date { dayCell(date) }
-                                else { Color.clear.frame(minHeight: 50).accessibilityHidden(true) }
+                            ForEach(Array(ListeningHistory.calendarDays(in: month, calendar: calendar).enumerated()), id: \.offset) { _, date in
+                                if let date {
+                                    DayCell(date: date, summary: totals[ListeningHistory.key(date, calendar: calendar), default: PurchaseDaySummary()],
+                                            selected: date == selectedDay, future: date > today,
+                                            selection: $selectedDate).equatable()
+                                } else {
+                                    Color.clear.frame(minHeight: 50).accessibilityHidden(true)
+                                }
                             }
                         }
                         PurchaseDayCaption(date: selectedDate, summary: totals[ListeningHistory.key(selectedDate), default: PurchaseDaySummary()],
@@ -346,29 +354,45 @@ struct PurchaseReviewCalendar: View {
         .accessibilityValue("\(summary.count) 部，" + purchaseUnit.money(summary.amount) + (summary.missingPrices > 0 ? "，\(summary.missingPrices) 部未填价" : ""))
     }
 
-    private func dayCell(_ date: Date) -> some View {
-        let summary = totals[ListeningHistory.key(date), default: PurchaseDaySummary()]
-        let level = PurchaseStatistics.heatLevel(summary)
-        let selected = ListeningHistory.calendar.isDate(date, inSameDayAs: selectedDate)
-        let future = date > ListeningHistory.calendar.startOfDay(for: Date())
-        return Button { chooseDate(date) } label: {
-            VStack(spacing: 3) {
-                Text("\(ListeningHistory.calendar.component(.day, from: date))")
-                    .font(.system(.caption, design: .rounded).weight(.medium)).monospacedDigit()
-                purchaseUnit.amountLine(future || summary.count == 0 ? nil : summary.amount,
-                                        missing: future || summary.count == 0 ? "—" : "未填价", minimumScale: 0.5)
-                    .font(.system(size: 9)).monospacedDigit()
-            }
-            .foregroundStyle(level >= 4 ? (theme == .night ? theme.palette.backgroundBottom : Color.white) : theme.palette.primaryText)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(future ? Color.clear : purchaseHeatColor(summary, theme: theme), in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? theme.palette.primaryText : .clear, lineWidth: 2)
-            }
-            .opacity(future ? 0.3 : 1).contentShape(RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain).disabled(future)
-            .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
-            .accessibilityValue(future ? "未来日期" : "\(summary.count) 部，" + purchaseUnit.money(summary.amount) + (summary.missingPrices > 0 ? "，\(summary.missingPrices) 部未填价" : ""))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+    private struct DayCell: View, Equatable {
+        let date: Date
+        let summary: PurchaseDaySummary
+        let selected: Bool
+        let future: Bool
+        @Binding var selection: Date
+        @Environment(\.appTheme) private var theme
+        @Environment(\.purchaseUnit) private var purchaseUnit
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.date == rhs.date && lhs.selected == rhs.selected && lhs.future == rhs.future
+                && lhs.summary.count == rhs.summary.count && lhs.summary.pricedCount == rhs.summary.pricedCount
+                && lhs.summary.spending == rhs.summary.spending
+        }
+
+        var body: some View {
+            let level = PurchaseStatistics.heatLevel(summary)
+            return Button {
+                guard !selected else { return }
+                withTransaction(reviewCalendarSelectionTransaction()) { selection = date }
+            } label: {
+                VStack(spacing: 3) {
+                    Text("\(ListeningHistory.calendar.component(.day, from: date))")
+                        .font(.system(.caption, design: .rounded).weight(.medium)).monospacedDigit()
+                    purchaseUnit.amountLine(future || summary.count == 0 ? nil : summary.amount,
+                                            missing: future || summary.count == 0 ? "—" : "未填价", minimumScale: 0.5)
+                        .font(.system(size: 9)).monospacedDigit()
+                }
+                .foregroundStyle(level >= 4 ? (theme == .night ? theme.palette.backgroundBottom : Color.white) : theme.palette.primaryText)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(future ? Color.clear : purchaseHeatColor(summary, theme: theme), in: RoundedRectangle(cornerRadius: 9))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? theme.palette.primaryText : .clear, lineWidth: 2)
+                }
+                .opacity(future ? 0.3 : 1).contentShape(RoundedRectangle(cornerRadius: 9))
+            }.buttonStyle(.plain).disabled(future)
+                .accessibilityLabel(date.formatted(date: .complete, time: .omitted))
+                .accessibilityValue(future ? "未来日期" : "\(summary.count) 部，" + purchaseUnit.money(summary.amount) + (summary.missingPrices > 0 ? "，\(summary.missingPrices) 部未填价" : ""))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 }

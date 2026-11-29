@@ -7,7 +7,7 @@ nonisolated struct SubtitleCue: Identifiable, Equatable, Sendable {
     let text: String
 }
 
-/// 字幕只在内存中解析；时间区间为 [start, end)，空档不沿用上一句。
+/// SRT、VTT 和逐行 LRC 只在内存中解析；时间区间为 [start, end)。
 nonisolated struct SRTDocument: Sendable {
     let cues: [SubtitleCue]
     private let latestEnds: [Double]
@@ -34,6 +34,8 @@ nonisolated struct SRTDocument: Sendable {
             } else { lines.append(line) }
         }
         appendBlock()
+        // LRC 没有箭头时间区间；保留原有 SRT/VTT 解析与重叠区间行为。
+        if parsed.isEmpty { parsed = Self.lrcCues(normalized) }
         cues = parsed.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
         indicesByID = Dictionary(uniqueKeysWithValues: cues.enumerated().map { ($0.element.id, $0.offset) })
         var maximum = 0.0
@@ -81,6 +83,65 @@ nonisolated struct SRTDocument: Sendable {
         } else { text = String(data: data, encoding: .utf8) }
         guard let text else { throw CocoaError(.fileReadInapplicableStringEncoding) }
         self.init(text: text)
+    }
+
+    /// LRC 每句持续到下一时间点；空时间行清屏，最后一句持续到音轨结束。
+    /// 同一时间的不同文字合为一段，兼容原文与译文分别占行的文件。
+    private static func lrcCues(_ text: String) -> [SubtitleCue] {
+        var entries: [(time: Double, text: String, order: Int)] = []
+        var offset = 0.0
+        for raw in text.components(separatedBy: "\n") {
+            var remainder = raw.trimmingCharacters(in: .whitespaces)
+            if remainder.lowercased().hasPrefix("[offset:"), let end = remainder.firstIndex(of: "]"),
+               let milliseconds = Double(remainder[remainder.index(remainder.startIndex, offsetBy: 8)..<end]),
+               milliseconds.isFinite {
+                offset = milliseconds / 1000
+                continue
+            }
+            var times: [Double] = []
+            while remainder.hasPrefix("["), let end = remainder.firstIndex(of: "]") {
+                let token = String(remainder[remainder.index(after: remainder.startIndex)..<end])
+                guard let time = lrcTimestamp(token) else { break }
+                times.append(time)
+                remainder = String(remainder[remainder.index(after: end)...]).trimmingCharacters(in: .whitespaces)
+            }
+            for time in times { entries.append((time, remainder, entries.count)) }
+        }
+        // 偏移量作用于整个文件，包括 offset 标签之前的句子；正值提前显示。
+        entries = entries.compactMap { entry in
+            let time = entry.time - offset
+            return time.isFinite ? (time, entry.text, entry.order) : nil
+        }.sorted { $0.time == $1.time ? $0.order < $1.order : $0.time < $1.time }
+        var groups: [(time: Double, lines: [String])] = []
+        for entry in entries {
+            if groups.last?.time != entry.time { groups.append((entry.time, [])) }
+            if !entry.text.isEmpty, !groups[groups.count - 1].lines.contains(entry.text) {
+                groups[groups.count - 1].lines.append(entry.text)
+            }
+        }
+        return groups.enumerated().compactMap { index, group in
+            guard !group.lines.isEmpty else { return nil }
+            let end = index + 1 < groups.count ? groups[index + 1].time : Double.infinity
+            guard end > max(0, group.time) else { return nil }
+            return SubtitleCue(id: index, start: max(0, group.time), end: end, text: group.lines.joined(separator: "\n"))
+        }
+    }
+
+    private static func lrcTimestamp(_ token: String) -> Double? {
+        let parts = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, parts[0].allSatisfy(\.isNumber),
+              let minutes = Double(parts[0]) else { return nil }
+        let seconds = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(seconds.count), !seconds[0].isEmpty, seconds[0].allSatisfy(\.isNumber),
+              let whole = Double(seconds[0]), whole < 60 else { return nil }
+        var fraction = 0.0
+        if seconds.count == 2 {
+            guard (1...3).contains(seconds[1].count), seconds[1].allSatisfy(\.isNumber),
+                  let value = Double("0." + seconds[1]) else { return nil }
+            fraction = value
+        }
+        let time = minutes * 60 + whole + fraction
+        return time.isFinite ? time : nil
     }
 
     private static func timestamp(_ raw: String) -> Double? {

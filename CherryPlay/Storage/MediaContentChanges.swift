@@ -13,7 +13,7 @@ nonisolated struct MediaChangeKind: OptionSet, Sendable {
         paths.reduce(into: Self()) { result, path in
             let ext = (path as NSString).pathExtension.lowercased()
             if ["png", "jpg", "jpeg", "heic", "webp"].contains(ext) { result.insert(.artwork) }
-            else if ["srt", "vtt"].contains(ext) { result.insert(.subtitles) }
+            else if ["srt", "vtt", "lrc"].contains(ext) { result.insert(.subtitles) }
             else if WorkFiles.playableExtensions.contains(ext) { result.insert(.audio) }
             else { result.insert(.documents) }
         }

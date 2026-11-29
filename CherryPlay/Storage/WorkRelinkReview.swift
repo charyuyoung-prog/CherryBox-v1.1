@@ -88,7 +88,7 @@ nonisolated struct WorkRelinkReview: Sendable {
                     if match && !available {
                         restoring.append(try WorkRelinkFile.read(file, target: track.relativePath, root: source))
                         let all = Dictionary(grouping: usage.files, by: { key($0.path) })
-                        subtitle: for ext in ["srt", "vtt"] {
+                        subtitle: for ext in ["srt", "vtt", "lrc"] {
                             for includesAudioExtension in [false, true] {
                                 let srcBase = includesAudioExtension ? file.path : (file.path as NSString).deletingPathExtension
                                 let dstBase = includesAudioExtension ? track.relativePath : (track.relativePath as NSString).deletingPathExtension
@@ -125,7 +125,7 @@ nonisolated struct WorkRelinkReview: Sendable {
             let duration = value.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
             canAdd = canAdd && duration != nil
             var subtitle: WorkMediaUsage.File?
-            subtitle: for ext in ["srt", "vtt"] {
+            subtitle: for ext in ["srt", "vtt", "lrc"] {
                 for base in [(file.path as NSString).deletingPathExtension, file.path] {
                     if let matches = all[key(base + "." + ext).lowercased()], matches.count == 1 {
                         let candidate = matches[0]

@@ -186,7 +186,7 @@ nonisolated struct WorkPresentation: Sendable {
             }
             // 音频路径由持久化音轨逐条处理；索引这里只用于字幕和文档附件。
             files = try (overview.mediaFiles ?? []).filter {
-                ["srt", "vtt", "pdf", "txt", "png", "jpg", "jpeg", "heic", "webp"].contains(($0 as NSString).pathExtension.lowercased())
+                ["srt", "vtt", "lrc", "pdf", "txt", "png", "jpg", "jpeg", "heic", "webp"].contains(($0 as NSString).pathExtension.lowercased())
                     && BackupManifest.safePath($0)
             }.map { try WorkFiles.sourceFileURL(for: $0, in: root) }.filter(isExistingFile)
         } else {
@@ -194,7 +194,7 @@ nonisolated struct WorkPresentation: Sendable {
             let live = try readOverview(root: root, files: files)
             overview = WorkMetadataArchive.read(archivedData)?.applying(to: live, mediaRoot: root) ?? live
         }
-        let subtitles = Dictionary(files.filter { ["srt", "vtt"].contains($0.pathExtension.lowercased()) }.map {
+        let subtitles = Dictionary(files.filter { ["srt", "vtt", "lrc"].contains($0.pathExtension.lowercased()) }.map {
             (key($0.path), $0)
         }, uniquingKeysWith: { first, _ in first })
         var grouped: [String: [PresentedTrack]] = [:]
@@ -464,9 +464,9 @@ nonisolated struct WorkPresentation: Sendable {
                 String(line[line.index(after: separator)...]).trimmingCharacters(in: .whitespaces))
     }
 
-    /// 保持同目录匹配；兼容「音轨.vtt」和「音轨.wav.vtt」，SRT优先。
+    /// 保持同目录匹配；兼容「音轨.vtt」和「音轨.wav.vtt」，SRT、VTT、LRC依次优先。
     private static func subtitle(for audio: URL, indexed: [String: URL], originalPath: String? = nil) -> URL? {
-        for type in ["srt", "vtt"] {
+        for type in ["srt", "vtt", "lrc"] {
             for base in subtitleBases(for: audio, originalPath: originalPath) {
                 let candidate = base.appendingPathExtension(type)
                 if let file = indexed[key(candidate.path)] { return file }
