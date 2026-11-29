@@ -1,6 +1,6 @@
 # CherryBox
 
-CherryBox 是一个 iPhone 音声播放器，支持按作品管理音频、视频与字幕，以及整理人物、收藏夹、跨作品播放列表和收听记录。项目使用 SwiftUI、SwiftData 和 ZIPFoundation。
+CherryBox 是一个主要面向dlsite同人作品的ios音声播放器，支持按作品管理音频、视频与字幕，以及整理人物、收藏夹、跨作品播放列表和收听记录。项目使用 SwiftUI、SwiftData 和 ZIPFoundation。
 
 ## 用 Xcode 运行
 
