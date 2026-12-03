@@ -45,6 +45,8 @@ import SwiftData
             newAliases.merge(cvAliases) { _, new in new }
         }
         var archive = WorkMetadataArchive(proposed)
+        archive.mediaAudioDurations = current.mediaAudioDurations
+        archive.lastAudioPaths = WorkMetadataArchive.read(expectedArchive)?.lastAudioPaths
         archive.appreciation = current.appreciation ?? proposed.appreciation
         archive.coverImage = current.coverImage
         archive.roleImages = current.roleImages.isEmpty ? nil : current.roleImages

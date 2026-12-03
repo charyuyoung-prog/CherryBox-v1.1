@@ -20,12 +20,13 @@ struct LibraryInventoryView: View {
     @State private var review: FileReviewRequest?
     @State private var association: AssociationRequest?
     @State private var refreshAfterAssociation: AssociationRequest?
-    @State private var removalConfirmation: MissingConfirmation?
+    @State private var deletions: [UUID: Work] = [:]
     @State private var matchWorks: [Work] = []
-    @State private var matchTitles: [UUID: [String: TrackMetadataEdit]] = [:]
+    @State private var matchRecords: [UUID: [UUID: TrackRecordDisplay]] = [:]
     @State private var matchingID: UUID?
     @State private var matchOptions: MatchOptions?
     @State private var matchChoice: String?
+    @State private var matchInheritance: TrackRecordInheritance = .inherit
     @State private var expandedWorks: Set<UUID> = []
     @State private var matchSearch = ""
     @State private var matchError: String?
@@ -38,6 +39,7 @@ struct LibraryInventoryView: View {
         let options: MatchOptions
         let path: String
         let absorbedID: UUID?
+        let recordMode: TrackRecordInheritance
     }
 
     private enum MatchFolder: Equatable {
@@ -65,12 +67,6 @@ struct LibraryInventoryView: View {
         let id = UUID()
         let work: Work
         let source: URL?
-    }
-
-    private struct MissingConfirmation {
-        let workID: UUID
-        let file: LibraryInventoryScan.MissingFile
-        let onlineSource: OpenListSource?
     }
 
     private enum MatchOptions {
@@ -109,9 +105,11 @@ struct LibraryInventoryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if targetWork == nil {
                 Picker("同步内容", selection: $section) {
                     ForEach(targetWork == nil ? InventorySection.allCases : [.records, .files], id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).disabled(busy)
+                }
                 if targetWork == nil && section == .files {
                     VStack(alignment: .leading, spacing: 8) {
                         note("扫描范围")
@@ -132,8 +130,8 @@ struct LibraryInventoryView: View {
                 if let error { note(error).textSelection(.enabled) }
                 if let feedback { note(feedback) }
                 if section == .records {
-                    if !drafts.isEmpty {
-                        Button("统一确认 · \(drafts.count) 条") { confirmsMatches = true }
+                    if !drafts.isEmpty || !deletions.isEmpty {
+                        Button("统一确认 · \(drafts.count + deletions.count) 条") { confirmsMatches = true }
                             .buttonStyle(.borderedProminent).disabled(busy || matchChoice != nil)
                     }
                     recordMatching
@@ -146,7 +144,7 @@ struct LibraryInventoryView: View {
         .navigationTitle("").navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden()
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text(targetWork == nil ? "媒体库存更新" : "重新扫描")
+                Text(targetWork == nil ? "媒体库存更新" : "曲目记录")
                     .font(.system(size: 20, weight: .semibold)).foregroundStyle(theme.palette.primaryText)
             }
             ToolbarItem(placement: .topBarLeading) {
@@ -158,23 +156,19 @@ struct LibraryInventoryView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    let recordsOnly = section == .records
-                    operation = Task { await scan(recordsOnly: recordsOnly) }
+                    if section == .records { readRecordRows() }
+                    else { operation = Task { await scan(recordsOnly: false) } }
                 } label: {
                     PageActionSymbol(symbol: "doc.text.magnifyingglass", nightColor: theme.palette.primaryText)
                         .frame(width: 44, height: 44)
                 }
                 .disabled(busy)
-                .accessibilityLabel(section == .records ? "检查缺失和变动" : "同步文件夹")
+                .accessibilityLabel(section == .records ? "刷新记录" : "同步文件夹")
                 .accessibilityIdentifier(section == .records ? "inventory.records.check" : "inventory.scan")
             }
         }
-        .task {
-            if let targetWork {
-                prepareRecordMatching(targetWork)
-                await scan(recordsOnly: true)
-            }
-        }
+        .task { if section == .records { readRecordRows() } }
+        .onChange(of: section) { _, value in if value == .records { readRecordRows() } }
         .onDisappear { operation?.cancel() }
         .sheet(item: $review) { request in
             InventoryFileReviewSheet(work: request.work, stamp: request.stamp) {
@@ -189,34 +183,17 @@ struct LibraryInventoryView: View {
                 }, providedSource: request.source)
             }
         }
-        .confirmationDialog("确认保存 \(drafts.count) 条匹配？", isPresented: $confirmsMatches, titleVisibility: .visible) {
+        .confirmationDialog("确认保存 \(drafts.count + deletions.count) 条记录操作？", isPresented: $confirmsMatches, titleVisibility: .visible) {
             Button("确认保存") { operation = Task { await commitMatches() } }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("只更新已暂存的曲目。其他曲目会保留原来的关联。")
-        }
-        .alert("移除音轨？", isPresented: Binding(
-            get: { removalConfirmation != nil },
-            set: { if !$0 { removalConfirmation = nil } }
-        ), presenting: removalConfirmation) { request in
-            Button("永久移除", role: .destructive) {
-                guard let work = findWork(request.workID) else { return }
-                if let source = request.onlineSource {
-                    operation = Task { await performOnlineRepair(work, source: source, repair: .remove(request.file)) }
-                } else {
-                    operation = Task { await refresh(work, removing: request.file) }
-                }
-            }
-            Button("取消", role: .cancel) {}
-        } message: { request in
-            Text("「\(request.file.path)」的收听记录和列表条目会一并移除。源文件保留。")
+            Text("匹配按所选方式覆盖保存，标记删除的记录会移除并相应减少作品收听统计。未操作的记录保留。媒体数量和媒体时长不参与叠加。")
         }
     }
 
     private var recordMatching: some View {
-        let pendingIDs = Set(results.filter { $0.canConfirmMissing && (!$0.missing.isEmpty || !$0.changedStamps.isEmpty) }.map(\.id))
         let works = matchWorks.filter {
-            !$0.isDeleted && $0.trashedAt == nil && (targetWork != nil || pendingIDs.contains($0.id))
+            !$0.isDeleted && $0.trashedAt == nil
         }
         return LazyVStack(alignment: .leading, spacing: 20) {
             ForEach(works) { work in
@@ -250,7 +227,6 @@ struct LibraryInventoryView: View {
                                 recordCard(track, work: work, missing: missing[track.id], result: result)
                             }
                         }
-                        if let result, result.onlineSource == nil { changedFiles(result) }
                     }
                 }
             }
@@ -262,18 +238,31 @@ struct LibraryInventoryView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    recordLabel("原曲目档案")
-                    Text(matchTitles[work.id]?[track.id.uuidString]?.title ?? (track.relativePath as NSString).lastPathComponent)
+                    recordLabel("曲目档案")
+                    Text(matchRecords[work.id]?[track.id]?.filename ?? (track.relativePath as NSString).lastPathComponent)
                         .font(.subheadline.weight(.medium)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    if let record = matchRecords[work.id]?[track.id], record.title != record.defaultTitle {
+                        recordLabel("名称 · " + record.title)
+                    }
+                    if let path = matchRecords[work.id]?[track.id]?.currentPath {
+                        recordLabel("当前文件 · " + path)
+                    } else { recordLabel("尚未关联文件") }
+                    recordLabel("累计收听 · " + ListeningStatistics.time(track.playbackSeconds))
                     if missing != nil {
-                        Text("文件缺失").font(.footnote).foregroundStyle(theme.palette.secondaryText)
+                        Text(missing?.isUnbound == true ? "待处理的历史记录" : "文件缺失").font(.footnote).foregroundStyle(theme.palette.secondaryText)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                if let missing, let result { missingMenu(missing, result: result) }
             }
             if matchingID == track.id {
                 if let options = matchOptions {
                     matchFields(options, trackID: track.id).disabled(busy)
+                    VStack(alignment: .leading, spacing: 8) {
+                        recordLabel("记录处理")
+                        Picker("记录处理", selection: $matchInheritance) {
+                            ForEach(TrackRecordInheritance.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented).disabled(busy)
+                        note(matchInheritance.explanation)
+                    }
                 }
                 if let matchError {
                     Text(matchError).font(.footnote).lineSpacing(3).foregroundStyle(theme.palette.secondaryText)
@@ -288,16 +277,24 @@ struct LibraryInventoryView: View {
                 }.font(.subheadline.weight(.semibold)).controlSize(.regular).disabled(busy)
             } else {
                 let draft = drafts.first { $0.trackID == track.id }
-                if let draft { recordLabel("待确认 · " + draft.path) }
+                if let draft { recordLabel("待确认匹配 · " + draft.path + " · " + draft.recordMode.rawValue) }
+                if deletions[track.id] != nil { recordLabel("待确认删除") }
                 HStack(spacing: 8) {
                     Button(draft == nil ? "匹配文件" : "更改匹配") {
                         closeMatch()
+                        matchInheritance = draft?.recordMode ?? .inherit
                         matchingID = track.id
                         operation = Task { await loadMatch(track, work: work) }
-                    }.disabled(drafts.contains { $0.absorbedID == track.id })
+                    }.disabled(deletions[track.id] != nil || drafts.contains { $0.absorbedID == track.id })
                     if draft != nil {
                         Button("撤销暂存") { drafts.removeAll { $0.trackID == track.id } }
                     }
+                    Button(deletions[track.id] == nil ? "删除记录" : "撤销删除", role: deletions[track.id] == nil ? .destructive : nil) {
+                        if deletions.removeValue(forKey: track.id) == nil {
+                            drafts.removeAll { $0.trackID == track.id }
+                            deletions[track.id] = work
+                        }
+                    }.disabled(drafts.contains { $0.absorbedID == track.id })
                 }.buttonStyle(.bordered).font(.subheadline.weight(.semibold)).disabled(busy)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -322,7 +319,7 @@ struct LibraryInventoryView: View {
                     Button { matchChoice = path } label: {
                         HStack(alignment: .top, spacing: 8) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(path == options.currentPath ? "使用当前文件" : (path as NSString).lastPathComponent)
+                                Text((path as NSString).lastPathComponent)
                                     .font(.footnote).lineSpacing(2).multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
                                 let folder = (path as NSString).deletingLastPathComponent
@@ -364,12 +361,15 @@ struct LibraryInventoryView: View {
     private func stageMatch(_ options: MatchOptions, path: String, track: Track, work: Work) {
         guard !isReserved(path, in: options, except: track.id) else { return }
         let absorbed = absorbedTrack(path, options: options, work: work, originalID: track.id)
+        guard deletions[track.id] == nil, absorbed.map({ deletions[$0] == nil }) ?? true else {
+            matchError = "请先撤销这条记录的删除标记。"; return
+        }
         guard !drafts.contains(where: { $0.trackID == absorbed || $0.absorbedID == track.id }) else {
             matchError = "所选文件与其他待确认的曲目冲突，请先撤销对应的暂存。"
             return
         }
         drafts.removeAll { $0.trackID == track.id }
-        drafts.append(MatchDraft(work: work, trackID: track.id, options: options, path: path, absorbedID: absorbed))
+        drafts.append(MatchDraft(work: work, trackID: track.id, options: options, path: path, absorbedID: absorbed, recordMode: matchInheritance))
         closeMatch()
     }
 
@@ -382,6 +382,7 @@ struct LibraryInventoryView: View {
         matchingID = nil
         matchOptions = nil
         matchChoice = nil
+        matchInheritance = .inherit
         matchSearch = ""
         matchError = nil
     }
@@ -427,6 +428,8 @@ struct LibraryInventoryView: View {
         closeMatch()
         error = nil; feedback = nil
         let pending = drafts
+        let removing = deletions
+        let total = pending.count + removing.count
         defer { busy = false; operation = nil }
         do {
             for draft in pending {
@@ -434,12 +437,23 @@ struct LibraryInventoryView: View {
                 try await saveMatch(draft)
                 drafts.removeAll { $0.trackID == draft.trackID }
             }
-            feedback = "已保存 \(pending.count) 条匹配"
+            for (id, work) in removing {
+                try Task.checkCancellation()
+                try LibraryInventoryScan.removeRecord(id, from: work, context: context) {
+                    if player.currentTrack?.id == id { try player.releaseMedia(for: work.id, message: "曲目记录已删除") }
+                }
+                player.removeDeletedTrackFromQueue(id)
+                deletions.removeValue(forKey: id)
+                prepareRecordMatching(work)
+                if let index = results.firstIndex(where: { $0.id == work.id }) { results[index].missing.removeAll { $0.id == id } }
+            }
+            feedback = "已保存 \(total) 条记录操作"
         } catch {
             feedback = nil
-            let saved = pending.count - drafts.count
+            let remaining = drafts.count + deletions.count
+            let saved = total - remaining
             let reason = error is CancellationError ? "已取消" : error.localizedDescription
-            self.error = saved > 0 ? "已保存 \(saved) 条，剩余 \(drafts.count) 条仍待确认。\(reason)" : reason
+            self.error = saved > 0 ? "已保存 \(saved) 条，剩余 \(remaining) 条仍待确认。\(reason)" : reason
         }
     }
 
@@ -454,13 +468,13 @@ struct LibraryInventoryView: View {
             guard absorbedTrack(path, options: draft.options, work: work, originalID: trackID) == draft.absorbedID else {
                 throw WorkRelinkError.changed
             }
-            try await repairOnline(work, source: source, repair: .match(file, path: path, manual: true))
+            try await repairOnline(work, source: source, repair: .match(file, path: path, manual: true, recordMode: draft.recordMode))
         case .local(let originalPreview):
             guard !work.usesOpenList else { throw WorkRelinkError.changed }
             busy = true; status = "正在保存匹配"
             defer { busy = false }
             let preview = try await readLocalMatch(track, work: work)
-            guard preview.canonical == originalPreview.canonical,
+            guard preview.canonical == originalPreview.canonical, preview.files == originalPreview.files,
                   preview.rows.first?.currentPath == originalPreview.rows.first?.currentPath,
                   preview.scannedCandidates[path] == draft.absorbedID else { throw WorkRelinkError.changed }
             let check = Task.detached(priority: .utility) {
@@ -468,7 +482,7 @@ struct LibraryInventoryView: View {
             }
             let checked = try await withTaskCancellationHandler { try await check.value } onCancel: { check.cancel() }
             let candidate = preview.scannedCandidates[path]
-            _ = try await WorkFolderAssociation.apply(checked, work: work, context: context) {
+            _ = try await WorkFolderAssociation.apply(checked, work: work, context: context, recordMode: draft.recordMode) {
                 if player.currentTrack?.id == trackID || (candidate != nil && player.currentTrack?.id == candidate) {
                     try player.releaseMedia(for: work.id, message: "文件关联已更新，请重新播放")
                 }
@@ -478,6 +492,7 @@ struct LibraryInventoryView: View {
                 results[index].missing.removeAll { $0.id == trackID || $0.id == candidate }
             }
         }
+        prepareRecordMatching(work)
     }
 
     private var resultSections: some View {
@@ -521,8 +536,7 @@ struct LibraryInventoryView: View {
             if section == .files {
                 if let message = result.message { note(message) }
                 newMedia(result)
-                if result.onlineSource != nil { changedFiles(result) }
-                else if !result.changed.isEmpty { note("已更新的音频 · \(result.changed.count)") }
+                changedFiles(result)
                 if result.missingFileCount > 0 { note("缺失文件 · \(result.missingFileCount)") }
                 if !result.unreadableAudio.isEmpty { note("有 \(result.unreadableAudio.count) 条音频无法读取") }
                 if !result.hasChanges && result.message == nil { note("未发现变化") }
@@ -583,26 +597,6 @@ struct LibraryInventoryView: View {
         }.buttonStyle(.plain).disabled(busy)
     }
 
-    private func missingMenu(_ file: LibraryInventoryScan.MissingFile, result: InventoryWorkResult) -> some View {
-        Menu {
-            Button("跳过缺失") {
-                guard let work = findWork(result.id) else { return }
-                if let source = result.onlineSource {
-                    operation = Task { await performOnlineRepair(work, source: source, repair: .skip(file)) }
-                } else {
-                    operation = Task { await refresh(work, confirmingMissing: file) }
-                }
-            }
-            Button("移除音轨", role: .destructive) {
-                removalConfirmation = MissingConfirmation(workID: result.id, file: file, onlineSource: result.onlineSource)
-            }
-        } label: {
-            Image(systemName: "ellipsis").font(.subheadline.weight(.semibold))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
-                .accessibilityLabel("处理缺失音轨")
-        }.menuOrder(.fixed).menuStyle(.borderlessButton).disabled(busy)
-    }
-
     @ViewBuilder private func inventoryGroup<Rows: View>(_ title: String, count: Int, @ViewBuilder rows: () -> Rows) -> some View {
         if count > 0 {
             InventoryResultGroup(title: "\(title) · \(count)", initiallyExpanded: count == 1, rows: rows)
@@ -651,7 +645,7 @@ struct LibraryInventoryView: View {
         busy = true; error = nil; feedback = nil; status = "正在核对 " + work.displayTitle
         defer { busy = false }
         let candidateID: UUID?
-        if case .match(_, let path, _) = repair {
+        if case .match(_, let path, _, _) = repair {
             candidateID = work.tracks.first(where: {
                 !$0.isDeleted && $0.id != repair.file.id && OpenListFile.read($0.openListFile).map {
                     $0.source == source && $0.relativePath == path
@@ -669,6 +663,7 @@ struct LibraryInventoryView: View {
             results[index].missing.removeAll { $0.id == repair.file.id }
             results[index].onlineMatchCandidates = updated.onlineMatchCandidates
         }
+        prepareRecordMatching(work)
         switch repair {
         case .match: feedback = "已保存新关联"
         case .skip: feedback = "已跳过缺失"
@@ -697,7 +692,8 @@ struct LibraryInventoryView: View {
             }
             var updated = try await LibraryInventoryScan.update(work, mode: scannedMode, context: context,
                                                                confirmingMissing: confirmingMissing, requiringLocalSelection: true,
-                                                               separatesRecords: true, recordsOnly: recordsOnly)
+                                                               separatesRecords: true, recordsOnly: recordsOnly,
+                                                               refreshesSourceMetadata: targetWork != nil && !recordsOnly)
             if let index = results.firstIndex(where: { $0.id == work.id }) {
                 if recordsOnly {
                     results[index].missing = updated.missing
@@ -708,20 +704,37 @@ struct LibraryInventoryView: View {
                     results[index] = updated
                 }
             }
-            if confirmingMissing != nil { feedback = "已跳过缺失" }
+            prepareRecordMatching(work)
+            if let confirmingMissing { feedback = confirmingMissing.isUnbound ? "已保留历史记录，作品收听统计不变" : "已跳过缺失" }
         } catch is CancellationError { }
         catch { self.error = error.localizedDescription }
     }
 
+    @MainActor private func readRecordRows() {
+        guard !busy else { return }
+        error = nil
+        do {
+            let works = try targetWork.map { [$0] } ?? context.fetch(FetchDescriptor<Work>())
+                .filter { !$0.isDeleted && $0.trashedAt == nil }.sorted { $0.importedAt < $1.importedAt }
+            matchWorks = []; matchRecords = [:]
+            for work in works { prepareRecordMatching(work) }
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func prepareRecordMatching(_ work: Work) {
-        matchWorks.append(work)
-        matchTitles[work.id] = WorkMetadataArchive.read(work.overviewArchive)?.trackEdits
+        if !matchWorks.contains(where: { $0.id == work.id }) { matchWorks.append(work) }
+        let archive = WorkMetadataArchive.read(work.overviewArchive)
+        let tracks = work.usesOpenList ? work.tracks.filter { !$0.isDeleted && $0.openListFile != nil } : work.localTracks
+        matchRecords[work.id] = Dictionary(tracks.map { track in
+            (track.id, TrackRecordDisplay(id: track.id, recordedPath: track.relativePath,
+                sourcePath: OpenListFile.read(track.openListFile)?.relativePath, archive: archive))
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     @MainActor private func scan(recordsOnly: Bool = false) async {
         guard !busy else { return }
         busy = true; error = nil; feedback = nil; results = []
-        if targetWork == nil { matchWorks = []; matchTitles = [:] }
+        if targetWork == nil { matchWorks = []; matchRecords = [:] }
         defer { busy = false; operation = nil }
         do {
             let works: [Work]
@@ -742,10 +755,11 @@ struct LibraryInventoryView: View {
                                                                    recordsOnly: recordsOnly)
                     } else {
                         try await LibraryInventoryScan.update(work, mode: selectedMode, context: context,
-                                                              requiringLocalSelection: true, separatesRecords: true, recordsOnly: recordsOnly)
+                                                              requiringLocalSelection: true, separatesRecords: true, recordsOnly: recordsOnly,
+                                                               refreshesSourceMetadata: targetWork != nil && !recordsOnly)
                     }
                     results.append(result)
-                    if targetWork == nil && result.canConfirmMissing && (!result.missing.isEmpty || !result.changedStamps.isEmpty) {
+                    if targetWork != nil || section == .records || recordsOnly || result.canConfirmMissing && (!result.missing.isEmpty || !result.changedStamps.isEmpty) {
                         prepareRecordMatching(work)
                     }
                 }

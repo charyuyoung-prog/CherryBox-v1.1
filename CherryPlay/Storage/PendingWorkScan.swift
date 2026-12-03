@@ -11,6 +11,7 @@ nonisolated enum PendingWorkScan {
         var metadataURL: URL? = nil
         var audioFileCount = 0
         var sourceBinding: String? = nil
+        var codeWarning: String? = nil
         var boundPath: String { sourceBinding ?? id }
         var hasCompleteMetadata: Bool {
             overview?.importFallbackTitle == nil && overview?.codeFromFilename != true && !code.isEmpty
@@ -104,7 +105,19 @@ nonisolated enum PendingWorkScan {
         func append(_ original: WorkOverview, folder: String) throws {
             let children = folders.filter { contains($0, in: folder) }.map { ($0 as NSString).lastPathComponent }
             let folderName = name(folder)
-            var overview = try ZIPImportPreview.resolved(original, sourceName: folderName, folderNames: children)
+            let codes = Set(([folderName] + children).flatMap { ZIPImportPreview.filenameCodes($0) })
+            var input = original
+            // 多编号只请求确认。目录本身的编号优先于下级目录，资料正文仍优先。
+            if (input.fields["车牌"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               codes.count > 1,
+               let preferred = firstFilenameCode(folderName) {
+                let platform = input.fields["销售平台"] ?? input.fields["平台"]
+                if platform == nil || platform?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "DLSITE" {
+                    input.fields["车牌"] = preferred
+                    input.codeFromFilename = true
+                }
+            }
+            var overview = try ZIPImportPreview.resolved(input, sourceName: folderName, folderNames: children)
             if overview.importFallbackTitle != nil {
                 overview.importFallbackTitle = folderTitle(folderName)
             }
@@ -112,7 +125,10 @@ nonisolated enum PendingWorkScan {
             let code = (overview.fields["车牌"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             result.entries.append(Entry(id: folder, title: title, code: code,
                 identity: WorkSalesIdentity.resolve(fields: overview.fields, platform: nil), overview: overview,
-                audioFileCount: audioPaths.filter { contains($0, in: folder) }.count))
+                audioFileCount: audioPaths.filter { contains($0, in: folder) }.count,
+                codeWarning: codes.count > 1
+                    ? "发现多个作品编号：" + codes.sorted().joined(separator: "、") + "。继续建档将采用 " + code + "。"
+                    : nil))
         }
         for folder in documents.keys.sorted() {
             try Task.checkCancellation()
@@ -157,11 +173,15 @@ nonisolated enum PendingWorkScan {
                 }
                 return
             }
+            guard filePaths.contains(where: { contains($0, in: folder) }) else {
+                result.issues.append(Issue(id: folder, message: "空文件夹，暂无可识别文件")); return
+            }
             let codes = Set(([name(folder)] + folders.filter { contains($0, in: folder) }.map { ($0 as NSString).lastPathComponent })
                 .flatMap { ZIPImportPreview.filenameCodes($0) })
             if codes.count > 1 {
                 if !ZIPImportPreview.filenameCodes(name(folder)).isEmpty || children.isEmpty {
-                    result.issues.append(Issue(id: folder, message: "目录中有多个作品编码，请将每部作品分开放置"))
+                    // 有外层编号时保留整部媒体，append 会生成可继续建档的提示。
+                    try append(WorkOverview(), folder: folder)
                 } else {
                     for child in children { try fallback(child) }
                     if audioPaths.contains(where: { ($0 as NSString).deletingLastPathComponent == folder }) {
@@ -169,9 +189,6 @@ nonisolated enum PendingWorkScan {
                     }
                 }
                 return
-            }
-            guard filePaths.contains(where: { contains($0, in: folder) }) else {
-                result.issues.append(Issue(id: folder, message: "空文件夹，暂无可识别文件")); return
             }
             do { try append(WorkOverview(), folder: folder) }
             catch { result.issues.append(Issue(id: folder, message: error.localizedDescription)) }
@@ -184,6 +201,14 @@ nonisolated enum PendingWorkScan {
             }
         }
         return result
+    }
+
+    private static func firstFilenameCode(_ name: String) -> String? {
+        let text = name.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? name
+        let regex = try! NSRegularExpression(pattern: "(?i)(?<![A-Z0-9])(?:RJ|BJ)[0-9]{6,8}(?![A-Z0-9])")
+        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range, in: text) else { return nil }
+        return WorkSalesIdentity.resolve(fields: ["车牌": String(text[range])], platform: nil)?.code
     }
 
     private static func folderTitle(_ name: String) -> String {

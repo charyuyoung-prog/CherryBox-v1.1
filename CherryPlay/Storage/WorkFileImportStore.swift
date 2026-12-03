@@ -114,7 +114,7 @@ nonisolated enum WorkFileImportError: LocalizedError {
             let added = scannedTracks.filter { paths.contains($0.relativePath) }
             // 沿用用户资料，只更新实际媒体索引和数量；补回原路径不重复累计。
             var archive = WorkMetadataArchive.read(work.overviewArchive) ?? WorkMetadataArchive(scan.overview)
-            archive.mediaFiles = scan.overview.mediaFiles ?? []
+            archive.updateMediaIndex(files: scan.overview.mediaFiles ?? [], durations: scan.overview.mediaAudioDurations ?? [:])
             work.overviewArchive = try archive.encoded()
             work.fileCount = archive.mediaFiles?.count ?? 0
             work.audioCount = scannedTracks.count

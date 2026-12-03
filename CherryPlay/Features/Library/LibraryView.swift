@@ -102,12 +102,19 @@ struct LibraryView: View {
         )) { Button("好", role: .cancel) { quickPlaybackError = nil } }
         message: { Text(quickPlaybackError ?? "") }
         .onDisappear { cancelQuickPlayback() }
-        .navigationTitle(categoryFilter?.name ?? "")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(categoryFilter == nil ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .tint(theme.palette.primaryText)
         .toolbar {
-            if categoryFilter != nil {
+            if let filter = categoryFilter {
+                ToolbarItem(placement: .principal) {
+                    Text(filter.name).font(.system(.title2, design: .serif).weight(.semibold))
+                        .foregroundStyle(theme.palette.primaryText)
+                        .lineLimit(1).truncationMode(.tail)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 if #available(iOS 26.0, *) {
                     ToolbarItem(placement: .topBarTrailing) { categoryToolbarButtons }
                         .sharedBackgroundVisibility(.hidden)
@@ -123,20 +130,35 @@ struct LibraryView: View {
 
     private var categoryToolbarButtons: some View {
         HStack(spacing: 8) {
-            Button { showingBatchContributors = true } label: { RosterToolIcon(symbol: "plus") }
-                .accessibilityLabel("批量填写" + (categoryFilter?.category == .circles ? "社团" : "CV"))
-                .disabled(!informationLoaded)
-            Button { showingCategoryCover = true } label: {
-                RosterToolIcon(symbol: "photo")
-            }
-            .accessibilityLabel("选择关联作品封面")
-            .disabled(!informationLoaded)
+            Menu {
+                Button { showingBatchContributors = true } label: {
+                    Label("批量填写" + (categoryFilter?.category == .circles ? "社团" : "CV"), systemImage: "plus")
+                }.disabled(!informationLoaded)
+                Button { showingCategoryCover = true } label: {
+                    Label("更换封面", systemImage: "photo")
+                }.disabled(!informationLoaded)
+            } label: {
+                categoryToolIcon("ellipsis")
+            }.accessibilityLabel("更多操作")
             Button { mode = mode.next } label: {
-                RosterToolIcon(symbol: mode.symbol)
+                categoryToolIcon(mode.symbol)
             }
             .accessibilityLabel("展示方式：\(mode.title)")
             .accessibilityHint("切换为\(mode.next.title)")
         }.buttonStyle(.plain).fixedSize()
+    }
+
+    @ViewBuilder private func categoryToolIcon(_ symbol: String) -> some View {
+        if #available(iOS 26.0, *) {
+            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+                .foregroundStyle(theme.palette.primaryText)
+                .frame(width: AppLayout.interactionHeight, height: AppLayout.interactionHeight)
+                .glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+                .foregroundStyle(theme.palette.primaryText)
+                .frame(width: AppLayout.interactionHeight, height: AppLayout.interactionHeight)
+        }
     }
 
     private struct MetadataRequest: Equatable {
@@ -217,9 +239,11 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $showingBatchContributors) {
             let kind: ContributorRenameStore.Kind = (categoryFilter?.category ?? librarySection) == .circles ? .circle : .cv
-            let candidateIDs = categoryFilter == nil ? nil : Set(authorWorks.map(\.id))
+            let name = categoryFilter?.batchContributorName ?? ""
             LibraryNavigationStack {
-                WorkStatisticsBatchEditor(contributorKind: kind, candidateIDs: candidateIDs)
+                WorkStatisticsBatchEditor(contributorKind: kind,
+                                          membershipName: name.isEmpty ? nil : name,
+                                          memberIDs: Set(authorWorks.map(\.id)))
             }
         }
         .sheet(isPresented: $showingTagLibrary) {

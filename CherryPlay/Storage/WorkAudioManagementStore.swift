@@ -8,8 +8,19 @@ import SwiftData
                           expectedPaths: Set<String>, context: ModelContext) throws -> [UUID] {
         let paths = Set(items.map(\.relativePath))
         let records = Dictionary(work.sourceTracks.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
+        let archive = WorkMetadataArchive.read(work.overviewArchive)
+        var seen = Set<String>()
+        let mediaRecords = work.sourceTracks.sorted {
+            if $0.defaultOrder != $1.defaultOrder { return $0.defaultOrder < $1.defaultOrder }
+            if $0.relativePath != $1.relativePath { return $0.relativePath < $1.relativePath }
+            return $0.id.uuidString < $1.id.uuidString
+        }.filter { track in
+            guard !work.usesOpenList, let inventory = archive?.mediaAudioDurations else { return true }
+            let source = archive?.audioFilePaths?[track.relativePath] ?? track.relativePath
+            return inventory[source] != nil && seen.insert(source).inserted
+        }
         guard !work.isDeleted, work.trashedAt == nil,
-              Set(work.sourceTracks.map(\.relativePath)) == expectedPaths,
+              Set(mediaRecords.map(\.relativePath)) == expectedPaths,
               paths == expectedPaths, paths.count == items.count,
               visiblePaths.isSubset(of: paths),
               items.allSatisfy({ BackupManifest.safePath($0.relativePath) && records[$0.relativePath]?.id == $0.id }) else { throw TrackOrderError.tracksChanged }
@@ -21,7 +32,8 @@ import SwiftData
             track.defaultOrder = position
             if visiblePaths.contains(item.relativePath) { kept.append(track) }
         }
-        try setExcluded(paths.subtracting(visiblePaths), for: work)
+        let retainedHistory = excludedPaths(for: work).subtracting(expectedPaths)
+        try setExcluded(retainedHistory.union(paths.subtracting(visiblePaths)), for: work)
         do { try context.save(); return kept.map(\.id) }
         catch {
             if work.usesOpenList { work.openListExcludedPaths = previous } else { work.excludedAudioPaths = previous }

@@ -70,10 +70,24 @@ nonisolated struct WorkListeningRecord: Codable, Sendable {
     }
 }
 
+/// 匹配只改变记录承接方式，始终保留用户选定的旧音轨身份。
+nonisolated enum TrackRecordInheritance: String, CaseIterable, Identifiable, Sendable {
+    case inherit = "纯继承"
+    case add = "叠加记录"
+    var id: Self { self }
+    var explanation: String {
+        switch self {
+        case .inherit: "采用旧记录，新音轨已有的收听记录不计入。播放位置沿用旧记录。"
+        case .add: "合并旧记录与新音轨的收听时长和每日统计。播放位置沿用旧记录。"
+        }
+    }
+}
+
 /// 将文件同步后产生的临时身份合入用户选定的旧记录。
 nonisolated enum InventoryTrackMerge {
     static func absorb(_ current: Track, into original: Track, work: Work,
-                       archive: inout WorkMetadataArchive, context: ModelContext, preserveOriginalPosition: Bool = false) throws {
+                       archive: inout WorkMetadataArchive, context: ModelContext, preserveOriginalPosition: Bool = false,
+                       recordMode: TrackRecordInheritance = .add) throws {
         let originalID = original.id.uuidString, currentID = current.id.uuidString
         guard original.playbackSeconds.isFinite, original.playbackSeconds >= 0,
               current.playbackSeconds.isFinite, current.playbackSeconds >= 0,
@@ -81,7 +95,8 @@ nonisolated enum InventoryTrackMerge {
               current.listeningDays.map(ListeningHistory.valid) ?? true else { throw WorkRelinkError.changed }
         let old = WorkListeningHistory.track(seconds: original.playbackSeconds, days: original.listeningDays, last: original.lastListenedAt)
         let new = WorkListeningHistory.track(seconds: current.playbackSeconds, days: current.listeningDays, last: current.lastListenedAt)
-        var total = old; total.add(new)
+        var total = old
+        if recordMode == .add { total.add(new) }
         guard total.valid else { throw WorkRelinkError.changed }
         let days = total.days.isEmpty ? nil : try JSONEncoder().encode(
             total.days.keys.sorted().map { ListeningDay(day: $0, seconds: total.days[$0] ?? 0) })
@@ -91,7 +106,8 @@ nonisolated enum InventoryTrackMerge {
             var counters = record.counters
             let oldContribution = record.contribution(id: original.id, value: old)
             let newContribution = record.contribution(id: current.id, value: new)
-            var contribution = oldContribution; contribution.add(newContribution)
+            var contribution = oldContribution
+            if recordMode == .add { contribution.add(newContribution) }
             var baseline = WorkListeningHistory(seconds: max(0, total.seconds - contribution.seconds))
             baseline.days = total.days
             for (day, value) in contribution.days { baseline.days[day] = max(0, (total.days[day] ?? 0) - value) }
@@ -101,17 +117,20 @@ nonisolated enum InventoryTrackMerge {
             restored = try BackupManifest.encoder().encode(WorkListeningRecord(history: record.history, counters: counters))
         }
 
-        if !preserveOriginalPosition, let last = new.lastListened, old.lastListened.map({ last > $0 }) ?? true {
+        if recordMode == .add, !preserveOriginalPosition, let last = new.lastListened, old.lastListened.map({ last > $0 }) ?? true {
             original.listeningPosition = current.listeningPosition
         }
         original.playbackSeconds = total.seconds
         original.listeningDays = days
         original.lastListenedAt = total.lastListened
-        original.laterPosition = [original.laterPosition, current.laterPosition].compactMap { $0 }.min()
-        if original.duration == nil { original.duration = current.duration }
+        if recordMode == .add { original.laterPosition = [original.laterPosition, current.laterPosition].compactMap { $0 }.min() }
+        // 媒体时长始终采用当前文件，不参与收听统计的继承或叠加。
+        original.duration = current.duration
+        original.defaultOrder = current.defaultOrder
         work.restoredListening = restored
         if let metadata = archive.trackEdits?.removeValue(forKey: currentID),
            archive.trackEdits?[originalID] == nil { archive.trackEdits?[originalID] = metadata }
+        archive.lastAudioPaths?.removeValue(forKey: currentID)
         archive.inventoryCandidateTrackIDs?.removeAll { $0 == currentID }
         if archive.inventoryCandidateTrackIDs?.isEmpty == true { archive.inventoryCandidateTrackIDs = nil }
 

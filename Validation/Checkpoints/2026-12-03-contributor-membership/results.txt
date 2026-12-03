@@ -1,0 +1,15 @@
+PASS membership plan stages both additions and removals across the full library
+PASS staging and cancelling without applying leave all works unchanged
+PASS CV membership removes only the target and appends without replacing other names
+PASS unchecking the last CV explicitly suppresses the original source membership
+PASS membership edits retain existing CV aliases and role assignments
+PASS CV membership leaves source snapshots and media listening records intact
+PASS repeated identical CV selection is a no-op
+PASS circle membership can add and remove while retaining other circles
+PASS unchecking the last circle does not restore the original source circle
+PASS circle edits retain unrelated archive fields and user metadata
+PASS stale work rejects the whole save before any partial membership writes
+PASS hidden work cannot be modified by an outdated selection
+PASS cancelled membership preparation never writes
+PASS real detail names are prefilled while unassigned placeholders stay empty
+COMPLETE failures=0

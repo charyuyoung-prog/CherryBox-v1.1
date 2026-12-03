@@ -70,7 +70,7 @@ extension AppTheme {
 /// 固定每句真实高度，原生列表只复用可见行；播放高亮不参与行高计算。
 struct SubtitleReadingList: UIViewRepresentable {
     static let transitionDuration: TimeInterval = 0.55
-    private static let cueFadeDuration: TimeInterval = 0.35
+    private static let cueFadeDuration: TimeInterval = 0.55
 
     let cues: [SubtitleCue]
     let activeID: Int?
@@ -438,7 +438,6 @@ struct SubtitleReadingList: UIViewRepresentable {
         }
         private func configure(_ cell: SubtitleReadingCell, row: Int, animated: Bool) {
             let cue = input.cues[row]
-            let active = input.singleCaption || cue.id == highlightedID
             let theme = input.theme
             let color = UIColor(theme.subtitleForeground)
             let layer = cell.caption.layer
@@ -456,7 +455,6 @@ struct SubtitleReadingList: UIViewRepresentable {
             cell.caption.textAlignment = input.alignment
             cell.caption.attributedText = captions[row]
             cell.caption.textColor = color
-            let dayGlowStrength = min(1, (input.usesSoftSubtitleGlow ? 0.25 : 1) * input.subtitleGlowScale)
             if theme == .day {
                 let bloomText = NSMutableAttributedString(attributedString: captions[row])
                 let range = NSRange(location: 0, length: bloomText.length)
@@ -472,36 +470,45 @@ struct SubtitleReadingList: UIViewRepresentable {
             cell.bloom.layer.shadowColor = UIColor(input.theme.subtitleOuterGlowColor).cgColor
             cell.bloom.layer.shadowRadius = 10
             cell.bloom.layer.shadowOpacity = 1
-            let bloomOpacity: Float = theme == .day && active ? dayGlowStrength : 0
-            if animated && cell.bloom.layer.opacity != bloomOpacity {
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = cell.bloom.layer.presentation()?.opacity ?? cell.bloom.layer.opacity
-                fade.toValue = bloomOpacity
-                fade.duration = SubtitleReadingList.transitionDuration
-                cell.bloom.layer.add(fade, forKey: "subtitleBloom")
-            } else if !animated { cell.bloom.layer.removeAnimation(forKey: "subtitleBloom") }
-            cell.bloom.layer.opacity = bloomOpacity
             cell.leadingInset = input.leadingInset
             cell.trailingInset = input.trailingInset
             cell.centersCaption = input.inline || input.singleCaption
             cell.captionHeight = textHeights[row]
             cell.captionOriginY = input.singleCaption ? (heights[row] - textHeights[row]) / 2 : 0
             cell.accessibilityLabel = "\(WorkPresentation.timeLabel(cue.start))，\(cue.text)"
-            cell.accessibilityTraits = active ? [.button, .selected] : [.button]
             cell.setNeedsLayout(); cell.layoutIfNeeded()
             cell.contentView.layer.mask = nil
+            cell.keepGlowTransparent()
+        }
+
+        private func updateGlow(_ cell: SubtitleReadingCell, highlighted: Bool, animated: Bool) {
+            let theme = input.theme
+            let layer = cell.caption.layer
+            let dayGlowStrength = min(1, (input.usesSoftSubtitleGlow ? 0.25 : 1) * input.subtitleGlowScale)
+            let bloomOpacity: Float = theme == .day && highlighted ? dayGlowStrength : 0
+            if animated && cell.bloom.layer.opacity != bloomOpacity {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = cell.bloom.layer.presentation()?.opacity ?? cell.bloom.layer.opacity
+                fade.toValue = bloomOpacity
+                fade.duration = SubtitleReadingList.cueFadeDuration
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                cell.bloom.layer.add(fade, forKey: "subtitleBloom")
+            } else if !animated && cell.bloom.layer.opacity != bloomOpacity {
+                cell.bloom.layer.removeAnimation(forKey: "subtitleBloom")
+            }
+            cell.bloom.layer.opacity = bloomOpacity
             let glowStrength = theme == .day ? Float(theme.subtitleGlowOpacity) * dayGlowStrength
                 : min(1, (input.usesSoftSubtitleGlow ? 0.40 : Float(theme.subtitleGlowOpacity)) * input.subtitleGlowScale)
-            let glowOpacity = active ? glowStrength : 0
+            let glowOpacity = highlighted ? glowStrength : 0
             layer.shadowColor = UIColor(theme.subtitleGlowColor).cgColor
             layer.shadowRadius = theme.subtitleGlowRadius
-            if !animated {
+            if !animated && layer.shadowOpacity != glowOpacity {
                 layer.removeAnimation(forKey: "subtitleGlow")
-            } else if layer.shadowOpacity != glowOpacity {
+            } else if animated && layer.shadowOpacity != glowOpacity {
                 let glow = CABasicAnimation(keyPath: "shadowOpacity")
                 glow.fromValue = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
                 glow.toValue = glowOpacity
-                glow.duration = SubtitleReadingList.transitionDuration
+                glow.duration = SubtitleReadingList.cueFadeDuration
                 glow.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 layer.add(glow, forKey: "subtitleGlow")
             }
@@ -557,6 +564,9 @@ struct SubtitleReadingList: UIViewRepresentable {
                     : inactiveOpacity * input.inactiveTextOpacityScale)
                 cell.contentView.layer.mask = nil
                 setSubtitleOpacity(opacity, on: cell.caption.layer, animated: animated)
+                // 正文和光晕共用重点判定，字幕空档及手动翻阅时也保持同步。
+                updateGlow(cell, highlighted: isHighlighted, animated: animated)
+                cell.accessibilityTraits = isHighlighted ? [.button, .selected] : [.button]
             }
             CATransaction.commit()
         }
@@ -631,7 +641,11 @@ struct SubtitleReadingList: UIViewRepresentable {
                 frozenSingleWindow = window
                 browsedSingleRow = nil
             }
-            if !browsing { activeIDAtBrowseStart = input.activeID }
+            if !browsing {
+                activeIDAtBrowseStart = input.readingIndex.flatMap { index in
+                    input.cues.indices.contains(index) ? input.cues[index].id : nil
+                }
+            }
             browsing = true; wasFollowing = false
             if let table = scrollView as? UITableView {
                 for case let cell as SubtitleReadingCell in table.visibleCells {

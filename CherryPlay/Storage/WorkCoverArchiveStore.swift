@@ -14,24 +14,48 @@ nonisolated enum WorkCoverArchiveStore {
             }
         }
     }
-    /// 完整导入在同一次准备中保护封面和采用的角色图；不把缺副本的导入当作成功。
+    /// 封面不是导入前置条件；失败时尝试内置图，角色图仍按原有规则核对。
     static func prepareImport(owner: UUID, directory: String, archive: WorkMetadataArchive, fallback: URL? = nil, usesBuiltinFallback: Bool = false) throws -> Prepared {
-        var result = try prepare(owner: owner, directory: directory, archive: archive, fallback: fallback)
+        var result: Prepared
+        do { result = try prepare(owner: owner, directory: directory, archive: archive, fallback: fallback) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            try Task.checkCancellation()
+            result = Prepared(archive: archive, unavailable: true)
+        }
         do {
-            guard !result.unavailable else { throw WorkArtworkUpdateError.adoptedImageUnavailable(archive.imagePaths?["cover"] ?? archive.defaultCoverPath ?? fallback?.lastPathComponent ?? "封面") }
+            let coverFailed = result.unavailable
+            if coverFailed {
+                result.unavailable = false
+                result.archive.imagePaths?.removeValue(forKey: "cover")
+                result.archive.defaultCoverPath = nil
+                result.archive.coverSelectionFrozen = true
+            }
+            if result.archive.coverImage == nil,
+               coverFailed || (usesBuiltinFallback && result.archive.coverSelectionFrozen != true) {
+                result.created = try storeImportCover(owner: owner, source: nil)
+                result.archive.coverImage = result.created
+                // 保存失败时也不再回退到那张不可用的源封面。
+                result.archive.coverSelectionFrozen = true
+            }
             let roles = try WorkRoleImageArchiveStore.prepare(owner: owner, directory: directory, archive: result.archive)
             result.createdRoles = roles.created
             guard roles.unavailable == 0 else { throw WorkArtworkUpdateError.adoptedImageUnavailable(roles.unavailablePaths.sorted().first ?? "角色图片") }
             result.archive = roles.archive
-            if usesBuiltinFallback, result.archive.coverImage == nil, result.archive.coverSelectionFrozen != true,
-               let source = BuiltinCatCover.randomURL {
-                let image = try ArchiveAssets.storeWorkImage(owner: owner, source: source)
-                result.created = image
-                result.archive.coverImage = image
-            }
             try Task.checkCancellation()
             return result
         } catch { result.discard(); throw error }
+    }
+
+    /// 仅新建／接入媒体时使用；不影响已有档案图片的迁移与明确换图保存。
+    static func storeImportCover(owner: UUID, source: URL?) throws -> ArchivedWorkImage? {
+        for candidate in [source, BuiltinCatCover.randomURL].compactMap({ $0 }) {
+            try Task.checkCancellation()
+            do { return try ArchiveAssets.storeWorkImage(owner: owner, source: candidate) }
+            catch is CancellationError { throw CancellationError() }
+            catch { try Task.checkCancellation() }
+        }
+        return nil
     }
     static func prepare(owner: UUID, directory: String, archive: WorkMetadataArchive, fallback: URL? = nil) throws -> Prepared {
         var result = Prepared(archive: archive)

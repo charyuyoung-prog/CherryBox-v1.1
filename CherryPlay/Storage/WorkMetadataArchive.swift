@@ -35,11 +35,15 @@ nonisolated struct WorkMetadataArchive: Codable, Sendable {
     var coverFollowingRoleIDs: [String]? = nil
     var coverSelectionFrozen: Bool? = nil
     var audioFilePaths: [String: String]? = nil
+    /// 记录最近一次对应的文件名，取消对应后仍能按最近来源识别，不回退到最初路径。
+    var lastAudioPaths: [String: String]? = nil
     /// 重新建档迁回记录后，继续沿用原音轨名的双扩展名字幕。
     var subtitleOriginalPaths: [String: String]? = nil
 
     /// 媒体路径索引只保存相对路径，浏览页面无需重新枚举目录。旧档案允许缺少此字段。
     var mediaFiles: [String]? = nil
+    /// 最近一次媒体扫描确认的实际可播放文件及其时长，独立于历史曲目记录。
+    var mediaAudioDurations: [String: Double]? = nil
     var trackTags: [String: [String]]? = nil
     /// 用户逐轨整理按稳定 UUID 保存，路径变化时仍沿用。
     var trackEdits: [String: TrackMetadataEdit]? = nil
@@ -48,6 +52,7 @@ nonisolated struct WorkMetadataArchive: Codable, Sendable {
         importFallbackTitle = overview.importFallbackTitle
         codeFromFilename = overview.codeFromFilename
         mediaFiles = overview.mediaFiles
+        mediaAudioDurations = overview.mediaAudioDurations
         if let root = overview.mediaRoot {
             trackTags = Dictionary(uniqueKeysWithValues: overview.trackTags.compactMap { path, tags in
                 guard path.hasPrefix(root.path + "/") else { return nil }
@@ -109,6 +114,7 @@ nonisolated struct WorkMetadataArchive: Codable, Sendable {
         result.trackEdits = trackEdits ?? [:]
         result.codeFromFilename = codeFromFilename
         result.mediaFiles = live.mediaFiles ?? mediaFiles
+        result.mediaAudioDurations = mediaAudioDurations ?? live.mediaAudioDurations
         if let root = mediaRoot {
             result.mediaRoot = root
             for (path, tags) in trackTags ?? [:] where BackupManifest.safePath(path) {
@@ -187,6 +193,16 @@ nonisolated struct WorkMetadataArchive: Codable, Sendable {
             }.map(\.id).sorted()
         }
         coverSelectionFrozen = true
+    }
+
+    /// 明确文件操作后只维护当前媒体索引；历史音轨和统计不参与文件数量／时长。
+    mutating func updateMediaIndex(files: [String], durations: [String: Double] = [:]) {
+        mediaFiles = files.filter(BackupManifest.safePath).sorted()
+        if let previous = mediaAudioDurations {
+            let paths = Set(mediaFiles ?? [])
+            mediaAudioDurations = previous.filter { paths.contains($0.key) }
+                .merging(durations.filter { paths.contains($0.key) && $0.value.isFinite && $0.value > 0 }) { _, current in current }
+        }
     }
 
     func encoded() throws -> Data {

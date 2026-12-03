@@ -74,6 +74,7 @@ nonisolated struct WorkMetadataReview: Sendable {
         proposed.trackEdits = current.trackEdits
         proposed.mediaRoot = current.mediaRoot
         proposed.mediaFiles = current.mediaFiles
+        proposed.mediaAudioDurations = current.mediaAudioDurations
         var changes = Set(current.fields.keys).union(proposed.fields.keys).sorted().compactMap { key -> WorkMetadataChange? in
             let old = current.fields[key] ?? "", new = proposed.fields[key] ?? ""
             return old == new ? nil : WorkMetadataChange(label: "基本信息 · " + key, previous: old, proposed: new)

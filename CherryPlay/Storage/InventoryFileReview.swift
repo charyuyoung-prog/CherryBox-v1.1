@@ -85,10 +85,16 @@ import AVFoundation
             try validate(preview, work: work)
             guard let track = work.localTracks.first(where: { !$0.isDeleted && $0.id == preview.trackID }) else { throw WorkRelinkError.changed }
             let oldPosition = track.listeningPosition
+            let oldArchive = work.overviewArchive
+            if var archive = WorkMetadataArchive.read(oldArchive), archive.mediaAudioDurations != nil {
+                archive.mediaAudioDurations?[preview.file.sourcePath] = preview.currentDuration
+                work.overviewArchive = try archive.encoded()
+            }
             track.duration = preview.currentDuration
             track.listeningPosition = oldPosition.isFinite ? min(max(0, oldPosition), preview.currentDuration) : 0
             do { try context.save() }
             catch {
+                work.overviewArchive = oldArchive
                 track.duration = preview.oldDuration
                 track.listeningPosition = oldPosition
                 throw error

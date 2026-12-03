@@ -25,9 +25,13 @@ actor WorkPresentationCache {
         try Task.checkCancellation()
         clock &+= 1
         let key = input.workID.uuidString + ":" + input.path + (input.coalescing ? ":visible" : ":all")
-        if var entry = entries[key], entry.input == input {
-            entry.used = clock; entries[key] = entry
-            return entry.value
+        if let entry = entries[key], entry.input == input {
+            let check = Task.detached(priority: .userInitiated) {
+                try WorkPresentation.checkingAvailability(entry.value, directory: input.path)
+            }
+            let value = try await withTaskCancellationHandler { try await check.value } onCancel: { check.cancel() }
+            if entries[key]?.input == input { entries[key] = Entry(input: input, value: value, used: clock) }
+            return value
         }
         let flight: Flight
         if let existing = flights[key], existing.input == input { flight = existing }

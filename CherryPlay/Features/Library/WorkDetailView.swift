@@ -257,7 +257,7 @@ struct WorkDetailView: View {
     @ViewBuilder private func audio(_ content: WorkPresentation) -> some View {
         if content.groups.isEmpty {
             WorkDetailCard(title: "音频", contentSpacing: 6, inset: 12) {
-                Text(work.tracks.isEmpty ? "暂无音频" : "暂无显示的音频").font(.subheadline).foregroundStyle(theme.palette.secondaryText)
+                Text(work.audioCount == 0 ? "暂无音频" : "暂无显示的音频").font(.subheadline).foregroundStyle(theme.palette.secondaryText)
             }
         } else if groupTracks {
             ForEach(content.groups) { group in
@@ -384,7 +384,7 @@ struct WorkDetailView: View {
     }
 
     private func audioSummary(_ content: WorkPresentation) -> some View {
-        let visible = WorkVisibility.presentation(content, for: work)
+        let visible = WorkVisibility.presentation(content, for: work, availableOnly: true)
         let durations = visible.groups.flatMap(\.tracks).compactMap(\.duration).filter { $0.isFinite && $0 >= 0 }
         let totalSeconds = durations.reduce(0, +)
         let incomplete = durations.count < visible.trackCount
@@ -448,7 +448,8 @@ struct WorkDetailView: View {
                 try await OpenListAssociation.scanInventory(work, mode: .all, context: modelContext)
             } else {
                 try await LibraryInventoryScan.update(work, mode: .all, context: modelContext,
-                                                      requiringLocalSelection: true, separatesRecords: true)
+                                                      requiringLocalSelection: true, separatesRecords: true,
+                                                      refreshesSourceMetadata: true)
             }
             refresh += 1
             if let message = result.message { actionError = message }

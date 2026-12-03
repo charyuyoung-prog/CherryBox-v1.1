@@ -42,14 +42,10 @@ struct HomeContinueShelf: View {
                         continuePlaybackControls
                     }
                 }
-            } else if !player.isRestoring && player.restorationMessage == nil {
+            } else if !player.isRestoring {
                 emptyShelf("从花名册里的资料库选一条音轨，开始今天的陪伴。")
             }
             if player.isRestoring { ProgressView("正在恢复收听位置…") }
-            else if let message = player.restorationMessage {
-                Text(message).font(.footnote).foregroundStyle(theme.palette.secondaryText)
-                Button("重试恢复收听位置") { Task { await player.restoreLastTrack(context: modelContext) } }
-            }
         }
     }
 

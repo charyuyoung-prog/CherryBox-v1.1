@@ -26,6 +26,7 @@ import AVFoundation
         let device: UInt64
         let node: UInt64
         let files: [WorkMediaUsage.File]
+        let sourceOverview: WorkOverview
         let audio: [String]
         let rows: [Row]
         let aliases: Set<String>
@@ -40,6 +41,7 @@ import AVFoundation
         let files: [WorkRelinkFile]
         let newTracks: [StoredTrack]
         let newBindings: [String: String]
+        let mediaAudioDurations: [String: Double]
     }
     enum Failure: LocalizedError {
         case changed, conflict, duration, ownership, confirmation
@@ -82,47 +84,60 @@ import AVFoundation
         if let current = input.identity, let found = WorkSalesIdentity.resolve(fields: info.fields, platform: nil), current != found { throw Failure.conflict }
         let archive = WorkMetadataArchive.read(input.archive)
         guard input.archive == nil || archive != nil else { throw Failure.changed }
-        var audio = usage.files.filter(\.isPlayableTrack).map(\.path).filter {
+        let audio = usage.files.filter(\.isPlayableTrack).map(\.path).filter {
             !$0.split(separator: "/").contains { $0.hasPrefix(".") || $0 == "__MACOSX" || $0 == "_CherryPlayImages" }
         }
         guard audio.allSatisfy({ BackupManifest.safePath($0) }),
               Set(audio.map { $0.precomposedStringWithCanonicalMapping.lowercased() }).count == audio.count else { throw Failure.changed }
         let available = Set(audio)
-        var rows = input.records.sorted { $0.defaultOrder < $1.defaultOrder }.map { track in
+        let rows = input.records.sorted { $0.defaultOrder < $1.defaultOrder }.map { track in
             let previous = archive?.audioFilePaths?[track.relativePath] ?? track.relativePath
             return Row(id: track.id, path: track.relativePath,
-                title: archive?.trackEdits?[track.id.uuidString]?.title ?? ((track.relativePath as NSString).lastPathComponent as NSString).deletingPathExtension,
+                title: TrackRecordDisplay(id: track.id, recordedPath: track.relativePath, archive: archive).title,
                 duration: track.duration, currentPath: previous.isEmpty ? nil : previous,
                 suggested: available.contains(previous) ? previous : nil)
         }
-        var reservedPaths = Set<String>()
-        var scannedCandidates: [String: UUID] = [:]
-        if let rematching {
-            let boundRoot = try WorkFiles.canonicalDirectory(WorkFiles.scanURL(for: input.directory))
-            let mappings = archive?.audioFilePaths ?? [:]
-            guard root == boundRoot, let row = rows.first(where: { $0.id == rematching.id }),
-                  (row.currentPath ?? "") == rematching.path,
-                  allowsExistingTracks || !available.contains(rematching.path) else { throw Failure.changed }
-            let candidates = Set(archive?.inventoryCandidateTrackIDs ?? [])
-            let matched = Set(archive?.manuallyMatchedTrackIDs ?? [])
-            var occupied = Set<String>()
-            for other in rows where other.id != row.id && other.currentPath != nil {
-                let url = try WorkFiles.audioFileURL(path: other.path, id: other.id, mappings: mappings, in: root)
-                let path = url.path.hasPrefix(root.path + "/") ? String(url.path.dropFirst(root.path.count + 1)) : ""
-                if allowsExistingTracks, matched.contains(other.id.uuidString), available.contains(path) {
-                    reservedPaths.insert(path)
-                } else if (allowsExistingTracks || candidates.contains(other.id.uuidString)), available.contains(path) {
-                    guard scannedCandidates.updateValue(other.id, forKey: path) == nil else { throw Failure.changed }
-                } else { occupied.insert(url.path) }
-            }
-            audio.removeAll { path in
-                (!allowsExistingTracks && path == row.currentPath) || occupied.contains(root.appendingPathComponent(path).path) || requiresScannedCandidate && scannedCandidates[path] == nil
-            }
-            rows = [row]
-        }
-        return Preview(input: input, source: source, canonical: root, device: identity.0, node: identity.1, files: usage.files,
+        let base = Preview(input: input, source: source, canonical: root, device: identity.0, node: identity.1, files: usage.files, sourceOverview: info,
             audio: audio, rows: rows, aliases: ScanFolderStore.shared.bindingAliases(for: root),
-            rematchingTrack: rematching != nil, allowsExistingTracks: allowsExistingTracks, reservedPaths: reservedPaths, scannedCandidates: scannedCandidates)
+            rematchingTrack: false, allowsExistingTracks: false, reservedPaths: [], scannedCandidates: [:])
+        if let rematching {
+            return try matchingPreview(base, file: rematching, requiresScannedCandidate: requiresScannedCandidate, allowsExistingTracks: allowsExistingTracks)
+        }
+        return base
+    }
+
+    /// 单轨匹配复用已读取的目录快照，保持完整文件名和对应身份。
+    nonisolated static func matchingPreview(_ base: Preview, file: LibraryInventoryScan.MissingFile,
+                                            requiresScannedCandidate: Bool = false, allowsExistingTracks: Bool = true,
+                                            preparedArchive: WorkMetadataArchive? = nil) throws -> Preview {
+        let root = base.canonical
+        let boundRoot = try WorkFiles.canonicalDirectory(WorkFiles.scanURL(for: base.input.directory))
+        let archive = preparedArchive ?? WorkMetadataArchive.read(base.input.archive)
+        let mappings = archive?.audioFilePaths ?? [:]
+        let available = Set(base.audio)
+        guard root == boundRoot, let row = base.rows.first(where: { $0.id == file.id }),
+              (row.currentPath ?? "") == file.path,
+              allowsExistingTracks || !available.contains(file.path) else { throw Failure.changed }
+        let candidates = Set(archive?.inventoryCandidateTrackIDs ?? [])
+        let matched = Set(archive?.manuallyMatchedTrackIDs ?? [])
+        var occupied = Set<String>(), reservedPaths = Set<String>()
+        var scannedCandidates: [String: UUID] = [:]
+        for other in base.rows where other.id != row.id && other.currentPath != nil {
+            try Task.checkCancellation()
+            let url = try WorkFiles.audioFileURL(path: other.path, id: other.id, mappings: mappings, in: root)
+            let path = url.path.hasPrefix(root.path + "/") ? String(url.path.dropFirst(root.path.count + 1)) : ""
+            if allowsExistingTracks, matched.contains(other.id.uuidString), available.contains(path) { reservedPaths.insert(path) }
+            else if (allowsExistingTracks || candidates.contains(other.id.uuidString)), available.contains(path) {
+                guard scannedCandidates.updateValue(other.id, forKey: path) == nil else { throw Failure.changed }
+            } else { occupied.insert(url.path) }
+        }
+        let audio = base.audio.filter { path in
+            (allowsExistingTracks || path != row.currentPath) && !occupied.contains(root.appendingPathComponent(path).path)
+                && (!requiresScannedCandidate || scannedCandidates[path] != nil)
+        }
+        return Preview(input: base.input, source: base.source, canonical: root, device: base.device, node: base.node,
+            files: base.files, sourceOverview: base.sourceOverview, audio: audio, rows: [row], aliases: base.aliases,
+            rematchingTrack: true, allowsExistingTracks: allowsExistingTracks, reservedPaths: reservedPaths, scannedCandidates: scannedCandidates)
     }
     nonisolated static func checkFolder(_ preview: Preview) async throws -> Checked {
         guard !preview.rematchingTrack, !preview.audio.isEmpty else { throw Failure.confirmation }
@@ -147,6 +162,7 @@ import AVFoundation
         guard actual.0 == preview.device, actual.1 == preview.node, usage.skippedLinks == 0, usage.files == preview.files else { throw Failure.changed }
         let all = Dictionary(uniqueKeysWithValues: usage.files.map { ($0.path, $0) })
         var files: [WorkRelinkFile] = [], mappings: [String: String] = [:]
+        var mediaAudioDurations: [String: Double] = [:]
         for row in preview.rows {
             try Task.checkCancellation()
             let path = choices[row.id]!
@@ -162,6 +178,7 @@ import AVFoundation
                 mappings[row.path] = ""
                 continue
             }
+            mediaAudioDurations[path] = seconds
             files.append(try WorkRelinkFile.read(file, target: row.path, root: preview.source))
         }
         var newTracks: [StoredTrack] = []
@@ -176,6 +193,7 @@ import AVFoundation
                 try Task.checkCancellation()
                 let seconds = CMTimeGetSeconds(duration)
                 guard seconds.isFinite, seconds > 0 else { throw Failure.duration }
+                mediaAudioDurations[sourcePath] = seconds
                 let id = UUID()
                 var path = sourcePath
                 if mappings[path] != nil {
@@ -190,7 +208,7 @@ import AVFoundation
                 newTracks.append(StoredTrack(id: id, relativePath: path, duration: seconds, defaultOrder: newTracks.count))
             }
         }
-        return Checked(preview: preview, mappings: mappings, files: files, newTracks: newTracks, newBindings: newBindings)
+        return Checked(preview: preview, mappings: mappings, files: files, newTracks: newTracks, newBindings: newBindings, mediaAudioDurations: mediaAudioDurations)
     }
     private static func validate(_ input: Input, work: Work, context: ModelContext) throws {
         guard work.modelContext === context, !work.isDeleted, work.trashedAt == nil, work.id == input.id,
@@ -232,7 +250,7 @@ import AVFoundation
             }
         }
     }
-    static func apply(_ checked: Checked, work: Work, context: ModelContext, beforeUpdating: (() throws -> Void)? = nil) async throws -> String? {
+    static func apply(_ checked: Checked, work: Work, context: ModelContext, recordMode: TrackRecordInheritance = .add, beforeUpdating: (() throws -> Void)? = nil) async throws -> String? {
         let preview = checked.preview
         guard Set(checked.mappings.keys) == Set(preview.rows.map(\.path)),
               !preview.rematchingTrack || checked.files.count == 1,
@@ -241,7 +259,7 @@ import AVFoundation
               checked.files.allSatisfy({ checked.mappings[$0.targetPath] == $0.sourcePath }) else { throw Failure.changed }
         try validate(preview.input, work: work, context: context)
         try checkOwnership(preview, context: context)
-        let worker = Task.detached(priority: .utility) { () throws -> String in
+        let worker = Task.detached(priority: .utility) { () throws -> (binding: String, source: WorkSourceRefresh.Prepared?) in
             let access = preview.source.startAccessingSecurityScopedResource()
             defer { if access { preview.source.stopAccessingSecurityScopedResource() } }
             let usage = try WorkMediaUsage.scan(root: preview.source), current = try identity(preview.source)
@@ -256,22 +274,45 @@ import AVFoundation
             if preview.rematchingTrack {
                 let boundRoot = try WorkFiles.canonicalDirectory(WorkFiles.scanURL(for: preview.input.directory))
                 guard boundRoot == preview.canonical else { throw Failure.changed }
-                return preview.input.directory
+                return (preview.input.directory, nil)
             }
             let ownRoot = WorkFiles.visibleLibraryLocation().resolvingSymlinksInPath().path
             guard preview.canonical.path != ownRoot else { throw Failure.ownership }
-            if preview.canonical.path.hasPrefix(ownRoot + "/") { return String(preview.canonical.path.dropFirst(ownRoot.count + 1)) }
-            let change = try ScanFolderStore.shared.choose(preview.source, selecting: false)
-            return change.selection.binding("")
+            let binding: String
+            if preview.canonical.path.hasPrefix(ownRoot + "/") {
+                binding = String(preview.canonical.path.dropFirst(ownRoot.count + 1))
+            } else {
+                let change = try ScanFolderStore.shared.choose(preview.source, selecting: false)
+                binding = change.selection.binding("")
+            }
+            let refreshed = try WorkSourceRefresh.prepare(owner: preview.input.id, directory: binding,
+                archive: WorkMetadataArchive.read(preview.input.archive) ?? WorkMetadataArchive(WorkOverview()),
+                source: preview.sourceOverview, files: preview.files.map(\.path))
+            return (binding, refreshed)
         }
-        let binding = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        let prepared = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        var sourceSaved = false
+        defer { if !sourceSaved { prepared.source?.discard() } }
+        let binding = prepared.binding
         try Task.checkCancellation()
         try validate(preview.input, work: work, context: context)
         try checkOwnership(preview, context: context)
         try beforeUpdating?()
         try validate(preview.input, work: work, context: context)
-        var archive = WorkMetadataArchive.read(preview.input.archive) ?? WorkMetadataArchive(WorkOverview())
+        var archive = prepared.source?.archive ?? WorkMetadataArchive.read(preview.input.archive) ?? WorkMetadataArchive(WorkOverview())
         archive.freezeArtworkChoices(owner: work.id)
+        // 旧版曾把源文件名写成编辑标题；与上次来源默认名相同的值继续跟随新文件名。
+        for row in preview.rows {
+            let latest = checked.mappings[row.path].flatMap { $0.isEmpty ? nil : $0 } ?? row.currentPath
+            if let latest {
+                if archive.lastAudioPaths == nil { archive.lastAudioPaths = [:] }
+                archive.lastAudioPaths?[row.id.uuidString] = latest
+            }
+            let previousName = (((row.currentPath ?? row.path) as NSString).lastPathComponent as NSString).deletingPathExtension
+            if archive.trackEdits?[row.id.uuidString]?.title == previousName {
+                archive.trackEdits?[row.id.uuidString]?.title = nil
+            }
+        }
         if preview.rematchingTrack {
             let ids = Set(preview.rows.map { $0.id.uuidString })
             archive.localInventorySkippedTrackIDs?.removeAll { ids.contains($0) }
@@ -283,12 +324,17 @@ import AVFoundation
             archive.audioFilePaths = checked.mappings.merging(checked.newBindings) { original, _ in original }
         }
         var tags = archive.trackTags ?? [:]
-        for row in preview.rows where tags[row.path] == nil { tags[row.path] = [] }
+        for row in preview.rows {
+            if let sourcePath = checked.mappings[row.path], !sourcePath.isEmpty {
+                tags[row.path] = tags[sourcePath] ?? []
+            } else if tags[row.path] == nil { tags[row.path] = [] }
+        }
         archive.trackTags = tags
         if !preview.rematchingTrack {
-            archive.mediaFiles = Array(Set((archive.mediaFiles ?? []) + preview.files.map(\.path))).sorted()
+            archive.mediaFiles = preview.files.map(\.path).sorted()
+            archive.mediaAudioDurations = checked.mediaAudioDurations
         }
-        let previous = (work.mediaDirectory, work.libraryScanPath, work.overviewArchive, work.fileCount, work.audioCount, work.trackRecordsVersion)
+        let previous = (work.mediaDirectory, work.libraryScanPath, work.overviewArchive, work.fileCount, work.audioCount, work.trackRecordsVersion, work.officialTitle)
         var absorbsTrack = false
         var insertedTracks: [Track] = []
         do {
@@ -303,17 +349,18 @@ import AVFoundation
                 archive.trackTags?.removeValue(forKey: currentPath)
                 archive.subtitleOriginalPaths?.removeValue(forKey: currentPath)
                 var excluded = WorkAudioManagementStore.excludedPaths(for: work, online: false)
-                if excluded.remove(currentPath) != nil {
-                    excluded.insert(original.relativePath)
-                    work.excludedAudioPaths = try JSONEncoder().encode(excluded.sorted())
-                }
-                try InventoryTrackMerge.absorb(current, into: original, work: work, archive: &archive, context: context, preserveOriginalPosition: preview.allowsExistingTracks)
+                let currentHidden = excluded.remove(currentPath) != nil
+                excluded.remove(original.relativePath)
+                if currentHidden { excluded.insert(original.relativePath) }
+                work.excludedAudioPaths = try JSONEncoder().encode(excluded.sorted())
+                try InventoryTrackMerge.absorb(current, into: original, work: work, archive: &archive, context: context, preserveOriginalPosition: preview.allowsExistingTracks, recordMode: recordMode)
             }
             let encodedArchive = try archive.encoded()
             if !preview.rematchingTrack {
                 work.mediaDirectory = binding
                 work.libraryScanPath = binding
                 work.fileCount = preview.files.count; work.audioCount = preview.audio.count; work.trackRecordsVersion = 1
+                if let title = archive.fields["标题"], !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { work.officialTitle = title }
             }
             work.overviewArchive = encodedArchive
             let firstNewOrder = (preview.input.records.map(\.defaultOrder).max() ?? -1) + 1
@@ -324,12 +371,13 @@ import AVFoundation
                 insertedTracks.append(track)
             }
             try context.save()
+            sourceSaved = true
         }
         catch {
             if absorbsTrack { context.rollback() }
             else {
                 for track in insertedTracks { context.delete(track) }
-                (work.mediaDirectory, work.libraryScanPath, work.overviewArchive, work.fileCount, work.audioCount, work.trackRecordsVersion) = previous
+                (work.mediaDirectory, work.libraryScanPath, work.overviewArchive, work.fileCount, work.audioCount, work.trackRecordsVersion, work.officialTitle) = previous
             }
             throw error
         }

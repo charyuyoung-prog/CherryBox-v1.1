@@ -1,0 +1,77 @@
+PASS outer code wins over nested code
+PASS conflicting codes preserve all audio and produce a warning
+PASS multiple codes are not blocking issues
+PASS archive revalidation accepts the same warned source
+PASS rename removes obsolete multiple-code warning
+PASS rescan replaces old folder path and code
+PASS same-code folders remain two scan entries
+PASS confirmed duplicates create independent work IDs
+PASS duplicate works keep independent source bindings
+PASS same-name tracks have independent IDs and owners
+PASS same-code works have independent cumulative listening
+PASS same-code daily statistics stay separate
+PASS ranking keeps both same-code works separate
+PASS global total counts each isolated work once
+PASS independent progress survives a fresh context
+PASS rescan does not re-import already-bound duplicate folders
+PASS both source audio files remain in place
+PASS BJ outer code also supports warning and continue
+PASS archive-only saves multiple-code entry
+PASS multiple codes in one name use the first displayed code with warning
+PASS explicit metadata code remains authoritative and folder conflict still warns
+PASS empty-folder condition stays unchanged
+PASS broken cover does not block playable audio import
+PASS broken cover falls back to a valid archived builtin image
+PASS fallback leaves original cover untouched
+PASS archive-only creation also accepts a broken cover
+PASS builtin image write failure still saves work and playable tracks
+PASS archive database save remains usable when image writes fail
+PASS existing adopted image references remain intact after fallback tests
+PASS cover fallback preserves cancellation
+PASS uncoded containers still discover separate child works
+PASS uncoded container does not merge independent works
+PASS whole reassociation reads current work metadata and synopsis
+PASS source reload preserves custom fields and favorites
+PASS whole reassociation archives the new source cover
+PASS new source characters become persisted story-backed entries
+PASS new character artwork is independently archived
+PASS documents follow the replacement source index
+PASS old audio records survive whole reassociation before matching
+PASS manual matching inherits old records and counts new listening once
+PASS matched audio groups use the new physical folder
+PASS folder migration preserves logical identity and custom track title
+PASS next reassociation starts from the last saved mapping
+PASS second matching carries forward the last inherited counters without duplication
+PASS second reassociation replaces folders and source metadata again
+PASS second reassociation replaces the last adopted cover
+PASS explicit refresh reloads current metadata and characters
+PASS explicit refresh replaces stale document paths
+PASS explicit refresh adopts the current source cover
+PASS source refresh leaves inherited progress and statistics intact
+PASS unmodified audio names follow the current mapped source filename
+PASS unmodified audio elements follow refreshed source metadata
+PASS source reread preserves explicitly edited track elements
+PASS refresh rejects a different work identity
+PASS failed source refresh preserves the last complete archive
+PASS consecutive inheritance survives reopening the database context
+PASS 纯继承 ordinary selects the correct cumulative records and retains identity
+PASS 纯继承 ordinary applies the same rule to daily records and inherits old playback position
+PASS 纯继承 ordinary preserves restored-history baselines without double counting
+PASS 纯继承 ordinary respects last-played and later-listening mode
+PASS 纯继承 ordinary keeps collection membership after the matched record is absorbed
+PASS 叠加记录 ordinary selects the correct cumulative records and retains identity
+PASS 叠加记录 ordinary applies the same rule to daily records and inherits old playback position
+PASS 叠加记录 ordinary preserves restored-history baselines without double counting
+PASS 叠加记录 ordinary respects last-played and later-listening mode
+PASS 叠加记录 ordinary keeps collection membership after the matched record is absorbed
+PASS 纯继承 restored selects the correct cumulative records and retains identity
+PASS 纯继承 restored applies the same rule to daily records and inherits old playback position
+PASS 纯继承 restored preserves restored-history baselines without double counting
+PASS 纯继承 restored respects last-played and later-listening mode
+PASS 纯继承 restored keeps collection membership after the matched record is absorbed
+PASS 叠加记录 restored selects the correct cumulative records and retains identity
+PASS 叠加记录 restored applies the same rule to daily records and inherits old playback position
+PASS 叠加记录 restored preserves restored-history baselines without double counting
+PASS 叠加记录 restored respects last-played and later-listening mode
+PASS 叠加记录 restored keeps collection membership after the matched record is absorbed
+COMPLETE failures=0

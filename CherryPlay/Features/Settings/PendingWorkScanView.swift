@@ -22,6 +22,7 @@ struct PendingWorkScanView: View {
     @State private var status = ""
     @State private var error: String?
     @State private var conflicts: Set<String> = []
+    @State private var confirmationPending: Set<String> = []
     @State private var linkedFolderCount = 0
     @State private var reviewing: PendingWorkScan.Entry?
 
@@ -104,7 +105,7 @@ struct PendingWorkScanView: View {
             }
         }
         .sheet(item: $reviewing) { entry in
-            PendingWorkConflictView(entry: entry, archiveOnly: archiveOnly, onAttached: { imported.insert(entry.id); conflicts.remove(entry.id); result?.issues.removeAll { $0.id == entry.id } }) { operation = Task { await createSeparate(entry) } }
+            PendingWorkConflictView(entry: entry, archiveOnly: archiveOnly, onAttached: { imported.insert(entry.id); conflicts.remove(entry.id); confirmationPending.remove(entry.id); result?.issues.removeAll { $0.id == entry.id } }) { operation = Task { await createSeparate(entry) } }
         }
 
         .task { await prepareFolder() }
@@ -162,6 +163,10 @@ struct PendingWorkScanView: View {
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if entry.overview?.importFallbackTitle != nil { note("临时名称，资料可稍后补充") }
                 if entry.overview?.codeFromFilename == true { note("车牌来自文件夹名称") }
+                if let warning = entry.codeWarning { note(warning) }
+                if conflicts.contains(entry.id), !imported.contains(entry.id) {
+                    note("编号重复。继续建档会另建独立作品，音轨、进度与收听统计分别保存。")
+                }
                 if let identity = entry.identity, let existing = matches[identity], !existing.isEmpty {
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 8) {
@@ -170,12 +175,17 @@ struct PendingWorkScanView: View {
                     } label: { Text("已有档案 · \(existing.count) 份").font(.system(size: 13)) }
                 }
             }
-            if archivePending.contains(entry.id), !imported.contains(entry.id) {
+            if archivePending.contains(entry.id), !confirmationPending.contains(entry.id), !imported.contains(entry.id) {
                 secondaryButton("只建立此作品档案") { operation = Task { await createSeparate(entry, asArchiveOnly: true) } }
                     .disabled(scanning || preparingFolder)
             }
+            if confirmationPending.contains(entry.id), !imported.contains(entry.id) {
+                secondaryButton("继续建档") {
+                    operation = Task { await createSeparate(entry, asArchiveOnly: archivePending.contains(entry.id)) }
+                }.disabled(scanning || preparingFolder)
+            }
             if conflicts.contains(entry.id), !imported.contains(entry.id) {
-                secondaryButton("处理重复作品") { reviewing = entry }.disabled(scanning || preparingFolder)
+                secondaryButton("沿用已有档案…") { reviewing = entry }.disabled(scanning || preparingFolder)
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
             .background { HomeSettingsCardSurface(radius: 12) }
@@ -221,7 +231,7 @@ struct PendingWorkScanView: View {
             guard !Task.isCancelled else { return }
             selectedFolder = selected; folderReady = true
             result = nil; matches = [:]; imported = []; savedArchives = []
-            archivePending = []; conflicts = []; reviewing = nil; linkedFolderCount = 0
+            archivePending = []; conflicts = []; confirmationPending = []; reviewing = nil; linkedFolderCount = 0
         } catch is CancellationError { }
         catch {
             if let saved = try? ScanFolderStore.shared.current() { selectedFolder = saved; folderReady = true }
@@ -231,22 +241,25 @@ struct PendingWorkScanView: View {
 
     @MainActor private func createSeparate(_ entry: PendingWorkScan.Entry, asArchiveOnly: Bool = false) async {
         guard !scanning, !preparingFolder, folderReady else { return }
-        scanning = true; error = nil; status = "正在另建作品：" + entry.title
+        scanning = true; error = nil; status = "正在建档：" + entry.title
         defer { scanning = false }
         do {
-            if archiveOnly || asArchiveOnly {
-                try await PendingWorkImport.archive(entry, context: context, allowDuplicate: !asArchiveOnly, inPlace: true)
+            if archiveOnly || asArchiveOnly || entry.metadataURL != nil {
+                try await PendingWorkImport.archive(entry, context: context, allowDuplicate: true, inPlace: true)
                 savedArchives.insert(entry.id)
             } else { try await PendingWorkImport.run(entry, context: context, allowDuplicate: true, inPlace: true) }
-            imported.insert(entry.id); conflicts.remove(entry.id); archivePending.remove(entry.id)
+            imported.insert(entry.id); conflicts.remove(entry.id); confirmationPending.remove(entry.id); archivePending.remove(entry.id)
             result?.issues.removeAll { $0.id == entry.id }
         } catch is CancellationError { }
-        catch { self.error = error.localizedDescription }
+        catch {
+            if case PendingImportError.noAudio = error { archivePending.insert(entry.id) }
+            self.error = error.localizedDescription
+        }
     }
 
     @MainActor private func scan() async {
         guard !scanning, !preparingFolder, folderReady else { return }
-        scanning = true; error = nil; imported = []; savedArchives = []; archivePending = []; conflicts = []; status = "正在扫描资料库…"
+        scanning = true; error = nil; result = nil; matches = [:]; reviewing = nil; imported = []; savedArchives = []; archivePending = []; conflicts = []; confirmationPending = []; status = "正在扫描资料库…"
         defer { scanning = false; worker = nil }
         do {
             let selected = selectedFolder
@@ -285,22 +298,32 @@ struct PendingWorkScanView: View {
             for (offset, entry) in scanned.entries.enumerated() {
                 try Task.checkCancellation()
                 var reason: String?
+                var duplicate = false
                 if entry.id.isEmpty && entry.audioFileCount > 0 { reason = "请将这部作品放在独立作品文件夹中" }
                 else if scanned.entries.contains(where: { $0.id != entry.id && ($0.id.hasPrefix(entry.id + "/") || entry.id.hasPrefix($0.id + "/")) }) {
                     reason = "作品目录重叠，请将每部作品分开放置"
                 } else if scanned.issues.contains(where: { $0.id == entry.id || $0.id.hasPrefix(entry.id + "/") }) {
                     continue
                 } else if let identity = entry.identity {
-                    if scanned.entries.filter({ $0.identity == identity }).count > 1 { reason = "本批有同车牌作品，请先核对保留哪一份" }
-                    else if !(try WorkSalesIdentityStore.candidates(for: identity, in: context)).isEmpty { reason = "已有同车牌档案，需核对媒体继承；本次保留来源" }
+                    duplicate = scanned.entries.filter({ $0.identity == identity }).count > 1
+                    if !duplicate { duplicate = !(try WorkSalesIdentityStore.candidates(for: identity, in: context)).isEmpty }
+                }
+                if reason == nil, duplicate {
+                    conflicts.insert(entry.id); confirmationPending.insert(entry.id)
+                    if !archiveOnly, entry.audioFileCount == 0, entry.metadataURL == nil { archivePending.insert(entry.id) }
+                    continue
                 }
                 if reason == nil, !archiveOnly, entry.audioFileCount == 0, entry.metadataURL == nil {
                     archivePending.insert(entry.id)
+                    if entry.codeWarning != nil { confirmationPending.insert(entry.id) }
                     reason = "未发现音频，可选择只建立此作品档案；来源文件保留"
                 }
                 if let reason {
-                    if reason.hasPrefix("本批有同车牌") || reason.hasPrefix("已有同车牌") { conflicts.insert(entry.id) }
                     scanned.issues.append(.init(id: entry.id, message: reason)); result = scanned
+                    continue
+                }
+                if entry.codeWarning != nil {
+                    confirmationPending.insert(entry.id)
                     continue
                 }
                 status = "正在入库 \(offset + 1)/\(scanned.entries.count)：" + entry.title

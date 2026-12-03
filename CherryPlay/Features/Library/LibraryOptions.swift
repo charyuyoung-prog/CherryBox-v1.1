@@ -167,6 +167,10 @@ struct LibraryCategoryFilter: Hashable {
     var isUnassigned = false
     // 与真实同名作者／社团分开保存封面和页码，已有普通分类键不变。
     var coverName: String { isUnassigned ? "\0unassigned" : name }
+    var batchContributorName: String {
+        guard !isUnassigned, category == .actors || category == .circles else { return "" }
+        return name
+    }
     func matches(_ information: LibraryWorkInfo?) -> Bool {
         guard let information else { return false }
         let names = information.names(for: category)

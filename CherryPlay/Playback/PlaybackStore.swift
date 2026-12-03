@@ -271,10 +271,7 @@ final class PlaybackStore: NSObject {
             }
         } catch is CancellationError { }
         catch {
-            if currentTrack == nil, stopRevision == expectedStopRevision {
-                restorationMessage = "暂时无法恢复上次收听。请重试，或从资料库重新选择音轨。"
-                self.error = "无法恢复上次收听，原有位置仍保留。\n\(error.localizedDescription)"
-            }
+            // 自动恢复不可用时沿用空播放状态，不生成提示或重试入口；历史位置仍保留。
         }
         // 先恢复播放条；再补齐待听。该次已准备的音轨直接复用，不建立长期播放缓存。
         await restoreLaterTracks(context: context, preparedDetails: restoredDetails, placeholders: placeholders)
@@ -533,8 +530,8 @@ final class PlaybackStore: NSObject {
     var offersInventoryCheck = false
 
     private func missingMediaError() -> NSError {
-        offersInventoryCheck = true
-        return NSError(domain: "CherryPlay.Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "找不到这条音轨的本地媒体文件，可能已在文件 App 中移动或删除。作品档案、收听位置和播放列表仍保留。请检查库存；扫描需要你手动开始。"] )
+        offersInventoryCheck = false
+        return NSError(domain: "CherryPlay.Media", code: 1, userInfo: [NSLocalizedDescriptionKey: "这条音轨暂不可用。"] )
     }
 
     private func prepare(track: Track, cover: URL?, subtitle: URL?, startPlaying: Bool, fromBeginning: Bool = false, mediaVersion: WorkMediaVersion? = nil) throws {
@@ -547,6 +544,10 @@ final class PlaybackStore: NSObject {
         let mappings = archive?.audioFilePaths ?? [:]
         let url = try WorkFiles.audioFileURL(path: track.relativePath, id: track.id, mappings: mappings, in: root)
         guard FileManager.default.fileExists(atPath: url.path) else { throw missingMediaError() }
+        if let inventory = archive?.mediaAudioDurations {
+            let physical = mappings[track.relativePath] ?? (url.path.hasPrefix(root.path + "/") ? String(url.path.dropFirst(root.path.count + 1)) : track.relativePath)
+            guard inventory[physical] != nil else { throw missingMediaError() }
+        }
         let candidate = EngineAudioPlayer()
         try candidate.prepare(url: url, presentsVideo: WorkFiles.videoExtensions.contains(url.pathExtension.lowercased()))
         // 队列可能保留旧目录字幕URL；已有显式对应时始终从当前真实音频定位字幕。

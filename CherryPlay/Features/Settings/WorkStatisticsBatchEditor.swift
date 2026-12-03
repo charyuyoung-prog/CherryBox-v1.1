@@ -28,7 +28,8 @@ struct WorkStatisticsBatchEditor: View {
     @Query(filter: #Predicate<Work> { $0.trashedAt == nil && !$0.isHidden },
            sort: \Work.importedAt, order: .reverse) private var works: [Work]
     private let contributorKind: ContributorRenameStore.Kind?
-    private let candidateIDs: Set<UUID>?
+    private let membershipName: String?
+    @State private var initialMemberIDs: Set<UUID>
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appTheme) private var theme
     @Environment(\.modelContext) private var context
@@ -44,10 +45,13 @@ struct WorkStatisticsBatchEditor: View {
     @State private var saving: Task<Void, Never>?
     @State private var result: String?
 
-    init(contributorKind: ContributorRenameStore.Kind? = nil, candidateIDs: Set<UUID>? = nil) {
+    init(contributorKind: ContributorRenameStore.Kind? = nil, membershipName: String? = nil, memberIDs: Set<UUID> = []) {
         self.contributorKind = contributorKind
-        self.candidateIDs = candidateIDs
+        self.membershipName = membershipName
+        _initialMemberIDs = State(initialValue: membershipName == nil ? [] : memberIDs)
         _field = State(initialValue: contributorKind == .cv ? .cv : .circle)
+        _text = State(initialValue: membershipName ?? "")
+        _selected = State(initialValue: membershipName == nil ? [] : memberIDs)
     }
 
     private var title: String {
@@ -55,8 +59,7 @@ struct WorkStatisticsBatchEditor: View {
     }
 
     private var candidates: [Work] {
-        guard let candidateIDs else { return works }
-        return works.filter { candidateIDs.contains($0.id) }
+        works
     }
 
     private var visibleRows: [WorkPickerRow]? {
@@ -95,6 +98,7 @@ struct WorkStatisticsBatchEditor: View {
             }
         }
         .collectionManagementStyle(theme)
+        .contentMargins(.top, 12, for: .scrollContent)
         .searchable(text: $query, prompt: WorkPickerRow.searchPrompt)
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .prepareWorkPickerRows(works: candidates, query: $query, matches: $matches)
@@ -108,7 +112,7 @@ struct WorkStatisticsBatchEditor: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button { save() } label: { PageActionSymbol(symbol: "checkmark") }
                     .accessibilityLabel("保存")
-                    .disabled(selected.isEmpty || value.isEmpty || saving != nil)
+                    .disabled((membershipName == nil ? selected.isEmpty || value.isEmpty : selected == initialMemberIDs) || saving != nil)
             }
         }
         .disabled(saving != nil)
@@ -119,7 +123,7 @@ struct WorkStatisticsBatchEditor: View {
             if onlyMissing { selected.removeAll() }
         }
         .onChange(of: onlyMissing) { _, enabled in
-            if enabled { selected.removeAll() }
+            if enabled && membershipName == nil { selected.removeAll() }
         }
         .onDisappear { saving?.cancel() }
         .sheet(isPresented: $choosingExisting) { [field, text = $text] in
@@ -138,28 +142,35 @@ struct WorkStatisticsBatchEditor: View {
 
     private var editor: some View {
         Section {
-            if contributorKind == nil {
-                Picker("填写项目", selection: $field) {
-                    ForEach(Field.allCases) { field in Text(field.rawValue).tag(field) }
-                }
-            }
-            if field.isDate {
-                DatePicker(field.rawValue, selection: $date, displayedComponents: .date)
+            if let membershipName {
+                LabeledContent(field.rawValue, value: membershipName)
             } else {
-                TextField(field.rawValue, text: $text)
-                    .keyboardType(field == .price ? .decimalPad : .default)
-                    .autocorrectionDisabled()
-            }
-            if field.contributor != nil {
-                Button { choosingExisting = true } label: {
-                    WorkEditorSecondaryLabel("选择已有" + field.rawValue, symbol: "folder")
+                if contributorKind == nil {
+                    Picker("填写项目", selection: $field) {
+                        ForEach(Field.allCases) { field in Text(field.rawValue).tag(field) }
+                    }
                 }
-                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                if field.isDate {
+                    DatePicker(field.rawValue, selection: $date, displayedComponents: .date)
+                } else {
+                    TextField(field.rawValue, text: $text)
+                        .keyboardType(field == .price ? .decimalPad : .default)
+                        .autocorrectionDisabled()
+                }
+                if field.contributor != nil {
+                    Button { choosingExisting = true } label: {
+                        WorkEditorSecondaryLabel("选择已有" + field.rawValue, symbol: "folder")
+                    }
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                }
+                Toggle("覆盖已有资料", isOn: $replaceExisting)
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             }
-            Toggle("覆盖已有资料", isOn: $replaceExisting)
-                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         } footer: {
-            if field.contributor != nil {
+            if membershipName != nil {
+                Text("勾选加入，取消勾选移除。其他CV和社团保留，点保存后统一生效。")
+                    .font(.footnote).foregroundStyle(theme.palette.secondaryText)
+            } else if field.contributor != nil {
                 Text(replaceExisting ? "所选作品的名单会替换为这次填写的名称。多个名称用「、」分隔。"
                      : "名称会追加到已有名单，多个名称用「、」分隔。")
                     .font(.footnote)
@@ -184,12 +195,13 @@ struct WorkStatisticsBatchEditor: View {
     }
 
     private func save() {
-        let ids = selected
+        let ids = membershipName == nil ? selected : selected.symmetricDifference(initialMemberIDs)
         let inputs = candidates.filter { ids.contains($0.id) && !$0.isDeleted }.map(ContributorRenameStore.Input.init)
         guard inputs.count == ids.count else {
             result = "部分作品已变化，请重新选择。"
             return
         }
+        let selectedIDs = selected
         let target = field
         let newValue = value
         let overwrite = replaceExisting
@@ -197,7 +209,13 @@ struct WorkStatisticsBatchEditor: View {
             defer { saving = nil }
             do {
                 let updated: Int
-                if let kind = target.contributor {
+                if let membershipName, let kind = target.contributor {
+                    let plan = try await ContributorRenameStore.prepareMembership(kind: kind, inputs: inputs,
+                        name: membershipName, selectedIDs: selectedIDs)
+                    try ContributorRenameStore.applyBatch(plan, context: context)
+                    dismiss()
+                    return
+                } else if let kind = target.contributor {
                     let plan = try await ContributorRenameStore.prepareBatch(kind: kind, inputs: inputs, additions: newValue, replaceExisting: overwrite)
                     try ContributorRenameStore.applyBatch(plan, context: context)
                     updated = plan.changes.count

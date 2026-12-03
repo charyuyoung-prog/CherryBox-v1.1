@@ -104,7 +104,7 @@ nonisolated struct WorkMediaCleanupResult: Sendable {
         let oldState = (work.fileCount, work.audioCount, work.overviewArchive)
         do {
             guard var archive = WorkMetadataArchive.read(plan.archive) else { throw WorkMediaCleanupError.changed }
-            archive.mediaFiles = remaining.map(\.path)
+            archive.updateMediaIndex(files: remaining.map(\.path))
             work.overviewArchive = try archive.encoded()
             work.fileCount = remaining.count
             work.audioCount = remaining.filter { $0.isPlayableTrack && !$0.path.split(separator: "/").contains { $0.hasPrefix(".") || $0 == "__MACOSX" || $0 == "_CherryPlayImages" } }.count

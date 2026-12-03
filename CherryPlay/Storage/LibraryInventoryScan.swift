@@ -55,6 +55,7 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
     nonisolated struct MissingFile: Identifiable, Equatable, Sendable {
         let id: UUID
         let path: String
+        var isUnbound: Bool { path.isEmpty }
     }
     nonisolated struct Read: Sendable {
         let root: URL
@@ -92,7 +93,7 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
     }
     nonisolated static func read(id: UUID, directory: String, records: [StoredTrack], mode: InventoryScanMode, archivedData: Data? = nil,
                                  confirmingMissing: MissingFile? = nil, separatesRecords: Bool = false,
-                                 comparesFileChanges: Bool = false) async throws -> Read {
+                                 comparesFileChanges: Bool = false, updatesMediaInventory: Bool = true) async throws -> Read {
         #if DEBUG
         meter.add()
         #endif
@@ -140,8 +141,9 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
         let available = Set(stamps.map(\.path))
         let previousSkipped = Set(previousArchive?.localInventorySkippedTrackIDs ?? [])
         var missing = records.compactMap { record -> MissingFile? in
-            guard !previousSkipped.contains(record.id.uuidString),
-                  let path = resolvedPaths[record.id], !available.contains(path) else { return nil }
+            guard !previousSkipped.contains(record.id.uuidString) else { return nil }
+            if mappings[record.relativePath] == "" { return MissingFile(id: record.id, path: "") }
+            guard let path = resolvedPaths[record.id], !available.contains(path) else { return nil }
             return MissingFile(id: record.id, path: path)
         }
         var skipped = previousSkipped
@@ -175,7 +177,7 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
                     pendingAudio.append(file.path)
                     continue
                 }
-                if !separatesRecords && !missing.isEmpty {
+                if !separatesRecords && missing.contains(where: { !$0.isUnbound }) {
                     pendingAudio.append(file.path)
                     continue
                 }
@@ -229,13 +231,6 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
                     archive.inventoryCandidateTrackIDs = candidates.isEmpty ? nil : candidates.sorted()
                     if !newBindings.isEmpty {
                         archive.audioFilePaths = (archive.audioFilePaths ?? [:]).merging(newBindings) { _, new in new }
-                        for track in added {
-                            if let physical = newBindings[track.relativePath] {
-                                let title = ((physical as NSString).lastPathComponent as NSString).deletingPathExtension
-                                if archive.trackEdits == nil { archive.trackEdits = [:] }
-                                archive.trackEdits?[track.id.uuidString] = TrackMetadataEdit(title: title, tags: nil)
-                            }
-                        }
                     }
                 }
                 if let unlinkingTrackPath {
@@ -257,6 +252,36 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
                 supplementalArchive = try archive.encoded()
             }
         }
+        if updatesMediaInventory, !usage.directoryMissing {
+            var actual: [String: Double] = [:]
+            let newDurations = Dictionary(uniqueKeysWithValues: added.compactMap { record -> (String, Double)? in
+                guard let duration = record.duration else { return nil }
+                return (newBindings[record.relativePath] ?? record.relativePath, duration)
+            })
+            let stampByPath = Dictionary(uniqueKeysWithValues: stamps.map { ($0.path, $0) })
+            for file in audio {
+                try Task.checkCancellation()
+                if let duration = newDurations[file.path] { actual[file.path] = duration; continue }
+                if let duration = previousArchive?.mediaAudioDurations?[file.path], duration.isFinite, duration > 0,
+                   previous[file.path] == stampByPath[file.path] {
+                    actual[file.path] = duration
+                    continue
+                }
+                #if DEBUG
+                meter.add(duration: true)
+                #endif
+                let time = try? await AVURLAsset(url: fileRoot.appendingPathComponent(file.path)).load(.duration)
+                if let time {
+                    let duration = CMTimeGetSeconds(time)
+                    if duration.isFinite, duration > 0 { actual[file.path] = duration; continue }
+                }
+                if !unreadableAudio.contains(file.path) { unreadableAudio.append(file.path) }
+            }
+            var archive = WorkMetadataArchive.read(supplementalArchive ?? archivedData) ?? WorkMetadataArchive(WorkOverview())
+            archive.mediaAudioDurations = actual
+            archive.mediaFiles = usage.files.map(\.path).filter(BackupManifest.safePath).sorted()
+            supplementalArchive = try archive.encoded()
+        }
         let previousFiles = Set(previousArchive?.mediaFiles ?? [])
         let addedFiles = mode.addsTracks ? visibleFiles.filter {
             !$0.isPlayableTrack && BackupManifest.safePath($0.path) && !previousFiles.contains($0.path)
@@ -270,7 +295,8 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
 
     static func update(_ work: Work, mode: InventoryScanMode, context: ModelContext,
                        confirmingMissing: MissingFile? = nil, requiringLocalSelection: Bool = false,
-                       separatesRecords: Bool = false, recordsOnly: Bool = false) async throws -> InventoryWorkResult {
+                       separatesRecords: Bool = false, recordsOnly: Bool = false,
+                       refreshesSourceMetadata: Bool = false) async throws -> InventoryWorkResult {
         guard work.modelContext === context, !work.isDeleted, work.trashedAt == nil,
               !requiringLocalSelection || !work.usesOpenList else { throw WorkRelinkError.changed }
         var result = InventoryWorkResult(id: work.id, title: work.displayTitle)
@@ -283,11 +309,22 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
         let baselineArchive = work.overviewArchive
         let records = work.localTracks.filter { !$0.isDeleted }.map { StoredTrack(id: $0.id, relativePath: $0.relativePath, duration: $0.duration, defaultOrder: $0.defaultOrder) }
         let worker = Task.detached(priority: .utility) {
-            try await read(id: id, directory: directory, records: records, mode: recordsOnly ? .removed : mode, archivedData: baselineArchive,
+            let scanned = try await read(id: id, directory: directory, records: records, mode: recordsOnly ? .removed : mode, archivedData: baselineArchive,
                            confirmingMissing: confirmingMissing, separatesRecords: separatesRecords,
-                           comparesFileChanges: recordsOnly && mode == .all)
+                           comparesFileChanges: recordsOnly && mode == .all, updatesMediaInventory: !recordsOnly)
+            let source: WorkSourceRefresh.Prepared?
+            if refreshesSourceMetadata, !recordsOnly, mode.addsTracks, !scanned.missingDirectory {
+                let overview = try WorkRelinkReview.sourceOverview(scanned.root)
+                source = try WorkSourceRefresh.prepare(owner: id, directory: directory,
+                    archive: WorkMetadataArchive.read(scanned.supplementalArchive ?? baselineArchive) ?? WorkMetadataArchive(WorkOverview()),
+                    source: overview, files: scanned.mediaFiles)
+            } else { source = nil }
+            return (scanned, source)
         }
-        let scanned = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        let prepared = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        let scanned = prepared.0
+        var sourceSaved = false
+        defer { if !sourceSaved { prepared.1?.discard() } }
         try Task.checkCancellation()
         let live = work.localTracks.filter { !$0.isDeleted }
         guard work.modelContext === context, !work.isDeleted, work.trashedAt == nil, work.mediaDirectory == directory, work.overviewArchive == baselineArchive,
@@ -305,14 +342,25 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
         let changedPaths = Set(scanned.changed)
         result.changedStamps = scanned.stamps.filter { changedPaths.contains($0.path) }
         result.needsAssociation = scanned.missingDirectory || scanned.hasPathCollision
-            || !result.missing.isEmpty || !result.pendingAudio.isEmpty
+            || result.missing.contains(where: { !$0.isUnbound }) || !result.pendingAudio.isEmpty
         result.canConfirmMissing = !scanned.missingDirectory
-        if !recordsOnly && result.canConfirmMissing { result.missingFileCount = result.missing.count }
+        if !recordsOnly && result.canConfirmMissing { result.missingFileCount = result.missing.filter { !$0.isUnbound }.count }
         if scanned.missingDirectory { result.message = "找不到关联文件夹" }
         else if scanned.hasPathCollision { result.message = "有文件与旧档案路径重名，请核对对应关系。" }
         let oldArchive = work.overviewArchive
-        if !scanned.missingDirectory, let archive = scanned.supplementalArchive { work.overviewArchive = archive }
+        let oldOfficialTitle = work.officialTitle
+        if let source = prepared.1 {
+            work.overviewArchive = try source.archive.encoded()
+            if let title = source.archive.fields["标题"], !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { work.officialTitle = title }
+        } else if !scanned.missingDirectory, let archive = scanned.supplementalArchive { work.overviewArchive = archive }
         let oldFileCount = work.fileCount, oldAudioCount = work.audioCount, oldVersion = work.trackRecordsVersion
+        let oldDurations = live.map { ($0, $0.duration) }
+        if !recordsOnly, let inventory = WorkMetadataArchive.read(work.overviewArchive)?.mediaAudioDurations {
+            for track in live {
+                if let source = scanned.resolvedPaths[track.id], let duration = inventory[source] { track.duration = duration }
+            }
+        }
+        let durationsChanged = oldDurations.contains { $0.0.duration != $0.1 }
         var inserted: [Track] = []
         var position = (live.map(\.defaultOrder).max() ?? -1) + 1
         for item in scanned.newTracks {
@@ -323,11 +371,14 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
         if !recordsOnly && !scanned.missingDirectory { work.fileCount = scanned.fileCount; work.audioCount = scanned.stamps.count }
         if !recordsOnly && mode.addsTracks && !scanned.missingDirectory { work.trackRecordsVersion = 1 }
         do {
-            if work.overviewArchive != oldArchive || !inserted.isEmpty || work.fileCount != oldFileCount || work.audioCount != oldAudioCount || work.trackRecordsVersion != oldVersion {
+            if work.overviewArchive != oldArchive || work.officialTitle != oldOfficialTitle || durationsChanged || !inserted.isEmpty || work.fileCount != oldFileCount || work.audioCount != oldAudioCount || work.trackRecordsVersion != oldVersion {
                 try context.save()
             }
+            sourceSaved = true
         } catch {
             work.overviewArchive = oldArchive
+            work.officialTitle = oldOfficialTitle
+            for (track, duration) in oldDurations { track.duration = duration }
             work.fileCount = oldFileCount; work.audioCount = oldAudioCount; work.trackRecordsVersion = oldVersion
             for track in inserted { context.delete(track) }
             throw error
@@ -348,19 +399,72 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
         return result
     }
 
+    /// 删除的是收听记录；当前媒体若仍在清单中，为它建立零记录身份，媒体数量／时长不变。
+    static func removeRecord(_ id: UUID, from work: Work, context: ModelContext,
+                             beforeRemoving: () throws -> Void) throws {
+        guard work.modelContext === context, !work.isDeleted, work.trashedAt == nil,
+              let track = work.tracks.first(where: { !$0.isDeleted && $0.id == id }) else { throw WorkRelinkError.changed }
+        var archive = WorkMetadataArchive.read(work.overviewArchive) ?? WorkMetadataArchive(WorkOverview())
+        let path = track.relativePath
+        let physical = archive.audioFilePaths?[path] ?? path
+        let online = OpenListFile.read(track.openListFile)
+        let alreadyRepresented = work.tracks.contains { other in
+            guard !other.isDeleted, other.id != id else { return false }
+            if let online { return OpenListFile.read(other.openListFile) == online }
+            return other.openListFile == nil && (archive.audioFilePaths?[other.relativePath] ?? other.relativePath) == physical
+        }
+        let retainsMedia = !alreadyRepresented && (online != nil ? track.openListAvailable : !physical.isEmpty && !work.mediaDirectory.isEmpty
+            && (archive.mediaAudioDurations?[physical] != nil || archive.mediaAudioDurations == nil))
+        let replacementID: UUID? = retainsMedia ? UUID() : nil
+        let currentEdit = archive.trackEdits?[id.uuidString]
+        let sourceDuration = archive.mediaAudioDurations?[physical] ?? track.duration
+        let sourceFile = track.openListFile, available = track.openListAvailable, position = track.defaultOrder
+        archive.lastAudioPaths?.removeValue(forKey: id.uuidString)
+        archive.trackEdits?.removeValue(forKey: id.uuidString)
+        if let replacementID, let currentEdit { archive.trackEdits?[replacementID.uuidString] = currentEdit }
+        archive.inventoryCandidateTrackIDs?.removeAll { $0 == id.uuidString }
+        archive.localInventorySkippedTrackIDs?.removeAll { $0 == id.uuidString }
+        archive.manuallyMatchedTrackIDs?.removeAll { $0 == id.uuidString }
+        if !retainsMedia && !alreadyRepresented {
+            archive.audioFilePaths?.removeValue(forKey: path)
+            archive.subtitleOriginalPaths?.removeValue(forKey: path)
+            archive.trackTags?.removeValue(forKey: path)
+        }
+        let data = try archive.encoded()
+        try beforeRemoving()
+        if context.hasChanges { try context.save() }
+        work.overviewArchive = data
+        if let replacementID {
+            let replacement = Track(work: work, relativePath: path, duration: sourceDuration, defaultOrder: position)
+            replacement.id = replacementID
+            replacement.openListFile = sourceFile; replacement.openListAvailable = available
+            context.insert(replacement)
+            // 删除收听记录不删除当前媒体的用户整理和播放列表位置。
+            for member in track.collectionItems { member.track = replacement }
+            track.collectionItems = []
+        }
+        context.delete(track)
+        do { try context.save() }
+        catch { context.rollback(); throw error }
+        MediaContentChanges.shared.publish(work, kinds: .all)
+    }
+
     static func removeMissing(_ missing: MissingFile, from work: Work, context: ModelContext,
                               beforeRemoving: () throws -> Void) async throws {
         let input = try WorkFolderAssociation.input(work, context: context)
         guard !input.directory.isEmpty else { throw WorkRelinkError.changed }
         let worker = Task.detached(priority: .utility) {
             try await read(id: input.id, directory: input.directory, records: input.records,
-                           mode: .removed, archivedData: input.archive)
+                           mode: .removed, archivedData: input.archive, updatesMediaInventory: false)
         }
         let scanned = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
         try Task.checkCancellation()
         let current = try WorkFolderAssociation.input(work, context: context)
         let oldRecords = Dictionary(uniqueKeysWithValues: input.records.map { ($0.id, $0) })
-        guard !scanned.missingDirectory, scanned.missing.contains(missing),
+        let unbound = missing.isUnbound && input.records.contains { record in
+            record.id == missing.id && WorkMetadataArchive.read(input.archive)?.audioFilePaths?[record.relativePath] == ""
+        }
+        guard !scanned.missingDirectory, (scanned.missing.contains(missing) || unbound),
               current.directory == input.directory, current.archive == input.archive,
               try WorkFiles.url(for: input.directory).resolvingSymlinksInPath().standardizedFileURL == scanned.root.standardizedFileURL,
               current.records.count == oldRecords.count, current.records.allSatisfy({ oldRecords[$0.id] == $0 }),
@@ -369,6 +473,7 @@ nonisolated struct InventoryWorkResult: Identifiable, Sendable {
         var archive = WorkMetadataArchive.read(input.archive)
         archive?.audioFilePaths?.removeValue(forKey: path)
         archive?.trackEdits?.removeValue(forKey: missing.id.uuidString)
+        archive?.lastAudioPaths?.removeValue(forKey: missing.id.uuidString)
         archive?.inventoryCandidateTrackIDs?.removeAll { $0 == missing.id.uuidString }
         archive?.localInventorySkippedTrackIDs?.removeAll { $0 == missing.id.uuidString }
         archive?.trackTags?.removeValue(forKey: path)

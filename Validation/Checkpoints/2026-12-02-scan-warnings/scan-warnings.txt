@@ -1,0 +1,33 @@
+PASS outer code wins over nested code
+PASS conflicting codes preserve all audio and produce a warning
+PASS multiple codes are not blocking issues
+PASS archive revalidation accepts the same warned source
+PASS rename removes obsolete multiple-code warning
+PASS rescan replaces old folder path and code
+PASS same-code folders remain two scan entries
+PASS confirmed duplicates create independent work IDs
+PASS duplicate works keep independent source bindings
+PASS same-name tracks have independent IDs and owners
+PASS same-code works have independent cumulative listening
+PASS same-code daily statistics stay separate
+PASS ranking keeps both same-code works separate
+PASS global total counts each isolated work once
+PASS independent progress survives a fresh context
+PASS rescan does not re-import already-bound duplicate folders
+PASS both source audio files remain in place
+PASS BJ outer code also supports warning and continue
+PASS archive-only saves multiple-code entry
+PASS multiple codes in one name use the first displayed code with warning
+PASS explicit metadata code remains authoritative and folder conflict still warns
+PASS empty-folder condition stays unchanged
+PASS broken cover does not block playable audio import
+PASS broken cover falls back to a valid archived builtin image
+PASS fallback leaves original cover untouched
+PASS archive-only creation also accepts a broken cover
+PASS builtin image write failure still saves work and playable tracks
+PASS archive database save remains usable when image writes fail
+PASS existing adopted image references remain intact after fallback tests
+PASS cover fallback preserves cancellation
+PASS uncoded containers still discover separate child works
+PASS uncoded container does not merge independent works
+COMPLETE failures=0

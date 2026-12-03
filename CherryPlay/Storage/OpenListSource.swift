@@ -209,13 +209,13 @@ nonisolated enum OpenListAssociation {
         var archiveEdited = false
         if let repair {
             let manual: Bool
-            if case .match(_, _, let selectedManually) = repair { manual = selectedManually }
+            if case .match(_, _, let selectedManually, _) = repair { manual = selectedManually }
             else { manual = false }
             guard let (track, old) = recorded.first(where: { $0.0.id == repair.file.id }),
                   old.relativePath == repair.file.path,
                   manual || ((old.source != source || incoming[old.relativePath] == nil) && !skipped.contains(track.id.uuidString)) else { throw WorkRelinkError.changed }
             switch repair {
-            case .match(_, let path, _):
+            case .match(_, let path, _, let recordMode):
                 guard let replacement = incoming[path] else { throw WorkRelinkError.changed }
                 let sameFile = old.source == source && old.relativePath == path
                 guard manual || !sameFile else { throw WorkRelinkError.changed }
@@ -236,7 +236,7 @@ nonisolated enum OpenListAssociation {
                     }
                     var snapshot = archive ?? WorkMetadataArchive(WorkOverview())
                     try InventoryTrackMerge.absorb(current, into: track, work: work, archive: &snapshot,
-                                                   context: context, preserveOriginalPosition: manual)
+                                                   context: context, preserveOriginalPosition: manual, recordMode: recordMode)
                     archive = snapshot
                     archiveEdited = true
                 } else {

@@ -126,6 +126,7 @@ nonisolated enum PendingWorkMove {
                 guard var archive = WorkMetadataArchive.read(oldArchive) else { throw ZIPImportPreviewError.changed }
                 let scannedArchive = WorkMetadataArchive(presentation.overview)
                 archive.mediaFiles = scannedArchive.mediaFiles
+                archive.mediaAudioDurations = scannedArchive.mediaAudioDurations
                 archive.trackTags = (archive.trackTags ?? [:]).merging(scannedArchive.trackTags ?? [:]) { original, _ in original }
                 let owner = existing.id, directory = receipt.destination, input = archive, fallback = presentation.overview.cover
                 let task = Task.detached(priority: .utility) {
@@ -219,10 +220,10 @@ nonisolated enum PendingWorkMove {
         work.libraryScanPath = libraryScanPath
         work.officialTitle = title; work.salesPlatform = identity?.platform
         let createdCover: ArchivedWorkImage?
-        if archive.coverImage == nil, archive.coverSelectionFrozen != true,
-           let source = overview.cover ?? BuiltinCatCover.randomURL {
-            createdCover = try ArchiveAssets.storeWorkImage(owner: work.id, source: source)
+        if archive.coverImage == nil, archive.coverSelectionFrozen != true {
+            createdCover = try WorkCoverArchiveStore.storeImportCover(owner: work.id, source: overview.cover)
             archive.coverImage = createdCover
+            archive.coverSelectionFrozen = true
         } else { createdCover = nil }
         do {
             work.overviewArchive = try archive.encoded()

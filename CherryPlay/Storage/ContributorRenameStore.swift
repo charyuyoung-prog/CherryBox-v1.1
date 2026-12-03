@@ -238,6 +238,51 @@ import SwiftData
         try Task.checkCancellation()
         return plan
     }
+    /// 分类详情的勾选表示这个名称的成员关系；只修改明确变化的作品，不覆盖其他名称。
+    static func prepareMembership(kind: Kind, inputs: [Input], name: String, selectedIDs: Set<UUID>) async throws -> BatchPlan {
+        try Task.checkCancellation()
+        guard WorkCV.split(name) == [name], Set(inputs.map(\.id)).count == inputs.count else { throw RenameError.invalid }
+        let worker = Task.detached(priority: .userInitiated) {
+            var changes: [Change] = [], skipped = 0
+            for input in inputs {
+                try Task.checkCancellation()
+                let summary = WorkSummaryArchive.read(input.archive)
+                guard input.archive == nil || summary != nil else { throw RenameError.invalid }
+                let overview = summary?.overview ?? WorkOverview()
+                let names = kind == .cv ? WorkCV.names(overview: overview, customCV: input.cv, customCVAliases: input.aliases)
+                    : WorkCV.split(overview.effectiveFields["社团"] ?? "")
+                let included = selectedIDs.contains(input.id)
+                guard names.contains(name) != included else { skipped += 1; continue }
+                let proposed = included ? names + [name] : names.filter { $0 != name }
+                var archive = input.archive, cv = input.cv, aliases = input.aliases
+                if kind == .cv {
+                    if let roles = input.roles, !WorkRoleCV.valid(roles) { throw RenameError.invalid }
+                    if let aliases, (try? JSONDecoder().decode([String: String].self, from: aliases)) == nil { throw RenameError.invalid }
+                    var mapping = WorkCV.aliases(aliases)
+                    // 明确选中的显示名不能被本作品旧别名悄悄换成另一位CV。
+                    if included, WorkCV.canonicalNames(name, aliases: mapping) != [name] {
+                        mapping[name] = name
+                        aliases = try JSONEncoder().encode(mapping)
+                    }
+                    cv = proposed.joined(separator: "、")
+                } else {
+                    let previous = WorkMetadataArchive.read(input.archive)
+                    guard input.archive == nil || previous != nil else { throw RenameError.invalid }
+                    var saved = previous ?? WorkMetadataArchive(overview)
+                    var fields = saved.userFields ?? [:]
+                    fields["社团"] = proposed.joined(separator: "、")
+                    saved.userFields = fields
+                    archive = try saved.encoded()
+                }
+                changes.append(Change(before: input, archive: archive, cv: cv, aliases: aliases,
+                                      roles: input.roles, title: title(input, overview)))
+            }
+            return BatchPlan(inputs: inputs, changes: changes, skipped: skipped)
+        }
+        let plan = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        return plan
+    }
     static func applyBatch(_ plan: BatchPlan, context: ModelContext) throws {
         let ids = plan.inputs.map(\.id)
         let records = try context.fetch(FetchDescriptor<Work>(predicate: #Predicate { ids.contains($0.id) }))

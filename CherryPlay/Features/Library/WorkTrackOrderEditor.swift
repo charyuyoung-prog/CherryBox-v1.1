@@ -25,7 +25,7 @@ struct WorkTrackOrderEditor: View {
         let positions = Dictionary(uniqueKeysWithValues: work.sourceTracks.map { ($0.id, $0.defaultOrder) })
         _flatTracks = State(initialValue: content.groups.flatMap(\.tracks).sorted { (positions[$0.id] ?? 0) < (positions[$1.id] ?? 0) })
         _selected = State(initialValue: Set(content.groups.flatMap(\.tracks).map(\.relativePath)))
-        _expectedPaths = State(initialValue: Set(work.sourceTracks.map(\.relativePath)))
+        _expectedPaths = State(initialValue: Set(content.groups.flatMap(\.tracks).map(\.relativePath)))
     }
 
     var body: some View {
@@ -107,7 +107,6 @@ struct WorkTrackOrderEditor: View {
                     } header: { listHeading("音轨清单") }
                         .listRowBackground(theme.editorSurface)
                 }
-                if let error { Text(error).foregroundStyle(.red).environment(\.layoutDirection, .leftToRight) }
             }
                 .listStyle(.insetGrouped).scrollContentBackground(.hidden)
                 .listSectionSpacing(24)
@@ -133,6 +132,9 @@ struct WorkTrackOrderEditor: View {
                         }.disabled(loading)
                     }
                 }
+                .alert("未能完成", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                    Button("好", role: .cancel) { error = nil }
+                } message: { Text(error ?? "") }
                 .task { await load() }
         }.tint(theme.palette.accent)
     }
@@ -206,11 +208,18 @@ struct WorkTrackOrderEditor: View {
         else { tracks.forEach { selected.insert($0.relativePath) } }
     }
     private func synchronizeGroups() {
-        let indexed = Dictionary(grouping: flatTracks) { ($0.relativePath as NSString).deletingLastPathComponent }
-        let paths = flatTracks.map { ($0.relativePath as NSString).deletingLastPathComponent }
+        // 使用读取时已经解析好的当前文件夹，不从稳定的旧记录路径重新推断。
+        let membership = Dictionary(groups.flatMap { group in group.tracks.map { ($0.id, group.path) } },
+                                    uniquingKeysWith: { first, _ in first })
+        let titles = Dictionary(groups.map { ($0.path, $0.title) }, uniquingKeysWith: { first, _ in first })
+        func folder(_ track: PresentedTrack) -> String {
+            membership[track.id] ?? (track.relativePath as NSString).deletingLastPathComponent
+        }
+        let indexed = Dictionary(grouping: flatTracks, by: folder)
+        let paths = flatTracks.map(folder)
         var seen = Set<String>()
         groups = paths.filter { seen.insert($0).inserted }.map {
-            PresentedTrackGroup(path: $0, title: $0.isEmpty ? "作品根目录" : $0, tracks: indexed[$0] ?? [])
+            PresentedTrackGroup(path: $0, title: titles[$0] ?? ($0.isEmpty ? "作品根目录" : $0), tracks: indexed[$0] ?? [])
         }
     }
     private func load() async {
@@ -226,7 +235,7 @@ struct WorkTrackOrderEditor: View {
             }
             groups = saved.groups
             selected = Set(flatTracks.map(\.relativePath)).subtracting(WorkAudioManagementStore.excludedPaths(for: work))
-            expectedPaths = Set(work.sourceTracks.map(\.relativePath))
+            expectedPaths = Set(flatTracks.map(\.relativePath))
         } catch { self.error = error.localizedDescription }
     }
 }

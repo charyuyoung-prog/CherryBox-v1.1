@@ -106,6 +106,7 @@ import AVFoundation
                   values.contentModificationDate == old.modified else { throw WorkRelinkError.changed }
         } else if FileManager.default.fileExists(atPath: oldURL.path) { throw WorkRelinkError.changed }
         let oldPosition = track.listeningPosition, counts = (work.fileCount, work.audioCount)
+        let oldArchive = work.overviewArchive
         // 日志和原文件都保留在本地恢复区，意外退出时原媒体仍可找回。
         let log: [String: String] = ["workID": work.id.uuidString, "trackID": track.id.uuidString, "directory": preview.directory,
                                     "oldPath": preview.oldPath, "newPath": preview.incoming.targetPath,
@@ -119,8 +120,13 @@ import AVFoundation
             track.listeningPosition = resetPosition ? 0 : (oldPosition.isFinite ? min(max(0, oldPosition), preview.duration) : 0)
             let current = try WorkMediaUsage.scan(root: root)
             work.fileCount = current.files.count; work.audioCount = current.files.count(where: \.isPlayableTrack)
+            if var archive = WorkMetadataArchive.read(oldArchive) {
+                archive.updateMediaIndex(files: current.files.map(\.path), durations: [preview.incoming.targetPath: preview.duration])
+                work.overviewArchive = try archive.encoded()
+            }
             try context.save()
         } catch {
+            work.overviewArchive = oldArchive
             track.relativePath = preview.oldPath; track.duration = preview.oldDuration; track.listeningPosition = oldPosition
             (work.fileCount, work.audioCount) = counts
             do {
@@ -182,6 +188,7 @@ import AVFoundation
         try beforeRestoring()
         let record = try track(), currentPosition = recordPosition(work, id: p.trackID)
         let counts = (work.fileCount, work.audioCount)
+        let oldArchive = work.overviewArchive
         var movedNew = false, restoredOld = false
         do {
             try FileManager.default.moveItem(at: target, to: removed); movedNew = true
@@ -189,8 +196,13 @@ import AVFoundation
             record.relativePath = p.oldPath; record.duration = p.oldDuration; record.listeningPosition = receipt.oldPosition
             let usage = try WorkMediaUsage.scan(root: root)
             work.fileCount = usage.files.count; work.audioCount = usage.files.count(where: \.isPlayableTrack)
+            if var archive = WorkMetadataArchive.read(oldArchive) {
+                archive.updateMediaIndex(files: usage.files.map(\.path), durations: p.oldDuration.map { [p.oldPath: $0] } ?? [:])
+                work.overviewArchive = try archive.encoded()
+            }
             try context.save()
         } catch {
+            work.overviewArchive = oldArchive
             record.relativePath = p.incoming.targetPath; record.duration = p.duration; record.listeningPosition = currentPosition
             (work.fileCount, work.audioCount) = counts
             do {

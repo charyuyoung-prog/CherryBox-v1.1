@@ -6,6 +6,7 @@ nonisolated struct WorkOverview: Sendable {
     var importFallbackTitle: String?
     var codeFromFilename: Bool?
     var mediaRoot: URL?
+    var mediaAudioDurations: [String: Double]?
     var mediaFiles: [String]?
     var cover: URL?
     var coverImage: ArchivedWorkImage?
@@ -128,6 +129,23 @@ nonisolated struct WorkPresentation: Sendable {
         return result
     }
 
+    /// 缓存命中时只核对当前音轨存在性，不重扫目录、不改媒体快照或统计。
+    static func checkingAvailability(_ content: WorkPresentation, directory: String) throws -> WorkPresentation {
+        guard !directory.isEmpty else { return content }
+        let root = try WorkFiles.url(for: directory)
+        var result = content
+        for group in result.groups.indices {
+            for index in result.groups[group].tracks.indices {
+                try Task.checkCancellation()
+                let track = result.groups[group].tracks[index]
+                guard !track.hasOnlineSubtitle else { continue }
+                let url = try WorkFiles.audioFileURL(path: track.relativePath, id: track.id, mappings: result.overview.audioFilePaths, in: root)
+                result.groups[group].tracks[index].isAvailable = FileManager.default.fileExists(atPath: url.path)
+            }
+        }
+        return result
+    }
+
     /// 路径索引是查找提示，不能作为当前设备上文件存在的证明。
     private static func isExistingFile(_ url: URL) -> Bool {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
@@ -221,6 +239,10 @@ nonisolated struct WorkPresentation: Sendable {
                 scanned.append(StoredTrack(id: UUID(), relativePath: path, duration: duration, defaultOrder: scanned.count))
             }
             records = scanned
+            overview.mediaAudioDurations = Dictionary(uniqueKeysWithValues: scanned.compactMap { record in
+                guard let duration = record.duration, duration.isFinite, duration > 0 else { return nil }
+                return (record.relativePath, duration)
+            })
         }
         var groupOrders: [String: Int] = [:]
         var displayedFiles: Set<String> = []
@@ -228,16 +250,21 @@ nonisolated struct WorkPresentation: Sendable {
             try Task.checkCancellation()
             let path = record.relativePath
             let file = try WorkFiles.audioFileURL(path: path, id: record.id, mappings: overview.audioFilePaths, in: root)
+            let sourcePath = overview.audioFilePaths[path] ?? (file.path.hasPrefix(root.path + "/") ? String(file.path.dropFirst(root.path.count + 1)) : path)
+            // 已扫描的当前媒体是唯一清单。未匹配旧记录保留统计，但不成为额外媒体。
+            if storedTracks != nil, let inventory = overview.mediaAudioDurations, inventory[sourcePath] == nil { continue }
             // 历史别名和正常路径可能指向同一文件。仅合并展示，保留持久记录与历史；
             // 管理页使用完整记录处理显隐／排序草稿，不按名称合并不同文件。
-            if coalescingFileAliases, !displayedFiles.insert(file.path).inserted { continue }
-            // 旧路径只读恢复后使用实际目录分组，但仍保留原记录路径与UUID。
-            let displayedPath = overview.audioFilePaths[path] != nil ? path : (file.path.hasPrefix(root.path + "/") ? String(file.path.dropFirst(root.path.count + 1)) : path)
+            if coalescingFileAliases || overview.mediaAudioDurations != nil, !displayedFiles.insert(file.path).inserted { continue }
+            // 文件夹跟随当前关联文件；记录路径与UUID继续承载原进度、统计及整理。
+            // 空对应表示尚未匹配，仍保留原目录位置，不使用缺失占位文件的内部路径。
+            let mappedPath = overview.audioFilePaths[path].flatMap { $0.isEmpty ? nil : $0 }
+            let displayedPath = mappedPath ?? (file.path.hasPrefix(root.path + "/") ? String(file.path.dropFirst(root.path.count + 1)) : path)
             let parent = (displayedPath as NSString).deletingLastPathComponent
             if groupOrders[parent] == nil { groupOrders[parent] = position }
             grouped[parent, default: []].append(PresentedTrack(
-                id: record.id, relativePath: path, title: overview.trackEdits[record.id.uuidString]?.title ?? (overview.audioFilePaths[path] != nil ? ((path as NSString).lastPathComponent as NSString).deletingPathExtension : file.deletingPathExtension().lastPathComponent),
-                duration: record.duration,
+                id: record.id, relativePath: path, title: overview.trackEdits[record.id.uuidString]?.title ?? (((displayedPath as NSString).lastPathComponent as NSString).deletingPathExtension),
+                duration: overview.mediaAudioDurations?[sourcePath] ?? record.duration,
                 subtitle: subtitle(for: file, indexed: subtitles, originalPath: overview.subtitleOriginalPaths[path]
                     ?? (overview.audioFilePaths[path] == nil ? nil : path)),
                 tags: overview.trackEdits[record.id.uuidString]?.tags ?? overview.trackTags[key(root.appendingPathComponent(path).path)] ?? overview.trackTags[key(file.path)] ?? [],

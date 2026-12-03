@@ -90,13 +90,13 @@ nonisolated struct OpenListSyncChanges: Sendable {
 }
 
 nonisolated enum OpenListInventoryRepair: Sendable {
-    case match(LibraryInventoryScan.MissingFile, path: String, manual: Bool = false)
+    case match(LibraryInventoryScan.MissingFile, path: String, manual: Bool = false, recordMode: TrackRecordInheritance = .add)
     case skip(LibraryInventoryScan.MissingFile)
     case remove(LibraryInventoryScan.MissingFile)
 
     var file: LibraryInventoryScan.MissingFile {
         switch self {
-        case .match(let file, _, _), .skip(let file), .remove(let file): file
+        case .match(let file, _, _, _), .skip(let file), .remove(let file): file
         }
     }
 }

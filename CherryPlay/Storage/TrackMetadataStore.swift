@@ -8,6 +8,22 @@ nonisolated struct TrackMetadataEdit: Codable, Sendable, Equatable {
     var tags: [String]?
 }
 
+/// 匹配页展示当前来源；稳定记录路径只用于保留身份，不再作为已匹配曲目的默认名称。
+nonisolated struct TrackRecordDisplay: Sendable, Equatable {
+    let title: String
+    let defaultTitle: String
+    let filename: String
+    let currentPath: String?
+    init(id: UUID, recordedPath: String, sourcePath: String? = nil, archive: WorkMetadataArchive?) {
+        let path = sourcePath ?? archive?.audioFilePaths?[recordedPath] ?? recordedPath
+        currentPath = path.isEmpty ? nil : path
+        let displayed = path.isEmpty ? (archive?.lastAudioPaths?[id.uuidString] ?? recordedPath) : path
+        filename = (displayed as NSString).lastPathComponent
+        defaultTitle = (filename as NSString).deletingPathExtension
+        title = archive?.trackEdits?[id.uuidString]?.title ?? defaultTitle
+    }
+}
+
 @MainActor enum TrackMetadataStore {
     static func tags(_ text: String) -> [String] {
         var seen = Set<String>()
@@ -35,7 +51,8 @@ nonisolated struct TrackMetadataEdit: Codable, Sendable, Equatable {
         var edits = archive.trackEdits ?? [:]
         if restoresOriginal { edits.removeValue(forKey: track.id.uuidString) }
         else {
-            let originalTitle = ((track.relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
+            let originalTitle = TrackRecordDisplay(id: track.id, recordedPath: track.relativePath,
+                sourcePath: OpenListFile.read(track.openListFile)?.relativePath, archive: archive).defaultTitle
             edits[track.id.uuidString] = TrackMetadataEdit(title: title == originalTitle ? nil : title, tags: tags)
         }
         archive.trackEdits = edits.isEmpty ? nil : edits
@@ -57,7 +74,8 @@ nonisolated struct TrackMetadataEdit: Codable, Sendable, Equatable {
 
 extension Track {
     var displayTitle: String {
-        WorkMetadataArchive.read(work?.overviewArchive)?.trackEdits?[id.uuidString]?.title
-            ?? ((relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
+        TrackRecordDisplay(id: id, recordedPath: relativePath,
+            sourcePath: OpenListFile.read(openListFile)?.relativePath,
+            archive: WorkMetadataArchive.read(work?.overviewArchive)).title
     }
 }

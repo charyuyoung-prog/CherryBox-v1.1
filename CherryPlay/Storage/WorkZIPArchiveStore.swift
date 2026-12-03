@@ -12,6 +12,7 @@ enum WorkZIPArchiveStore {
               var archive = WorkMetadataArchive.read(expectedArchive) else { throw ZIPImportPreviewError.changed }
         let scanned = WorkMetadataArchive(presentation.overview)
         archive.mediaFiles = scanned.mediaFiles
+        archive.mediaAudioDurations = scanned.mediaAudioDurations
         archive.trackTags = (archive.trackTags ?? [:]).merging(scanned.trackTags ?? [:]) { original, _ in original }
         return archive
     }

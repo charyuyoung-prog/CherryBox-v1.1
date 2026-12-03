@@ -27,11 +27,11 @@ import SwiftData
             if $0.defaultOrder != $1.defaultOrder { return $0.defaultOrder < $1.defaultOrder }
             if $0.relativePath != $1.relativePath { return $0.relativePath < $1.relativePath }
             return $0.id.uuidString < $1.id.uuidString
-        }.filter { includingRemoved || !WorkAudioManagementStore.excludedPaths(for: work, online: $0.openListFile != nil).contains($0.relativePath) }.map { track in
-            let detail = displayed[track.id]
+        }.filter { includingRemoved || !WorkAudioManagementStore.excludedPaths(for: work, online: $0.openListFile != nil).contains($0.relativePath) }.compactMap { track in
+            guard let detail = displayed[track.id], detail.0.isAvailable else { return nil }
             return Self(track: track,
-                title: detail?.0.title ?? track.displayTitle,
-                groupTitle: detail?.1 ?? "音轨", cover: presentation.overview.cover, subtitle: detail?.0.subtitle, mediaVersion: presentation.mediaVersion)
+                title: detail.0.title,
+                groupTitle: detail.1, cover: presentation.overview.cover, subtitle: detail.0.subtitle, mediaVersion: presentation.mediaVersion)
         }
     }
 

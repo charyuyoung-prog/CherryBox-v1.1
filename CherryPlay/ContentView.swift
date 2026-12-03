@@ -21,7 +21,6 @@ struct ContentView: View {
         visibilityWorks.map { VisibilityState(id: $0.id, hidden: $0.isHidden, trash: $0.trashedAt, folders: $0.audioFolderOverrides) }
             .sorted { $0.id.uuidString < $1.id.uuidString }
     }
-    @State private var showingMissingMediaInventory = false
     @State private var selectedTab = 0
     @State private var floatingSubtitles = FloatingSubtitleController()
     @State private var openRosterRequest = 0
@@ -252,17 +251,9 @@ struct ContentView: View {
         .alert("播放提示", isPresented: Binding(
             get: { player.error != nil }, set: { if !$0 { player.error = nil } }
         )) {
-            if player.offersInventoryCheck {
-                Button("检查库存") { player.error = nil; player.offersInventoryCheck = false; showingMissingMediaInventory = true }
-            }
             Button("好", role: .cancel) { player.error = nil; player.offersInventoryCheck = false }
         }
         message: { Text(player.error ?? "") }
-        .sheet(isPresented: $showingMissingMediaInventory) {
-            LibraryNavigationStack {
-                LibraryInventoryView(presentedAsSheet: true)
-            }.environment(\.appTheme, theme)
-        }
     }
 }
 
