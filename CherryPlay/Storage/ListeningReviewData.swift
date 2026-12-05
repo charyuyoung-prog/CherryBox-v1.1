@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// 收听记录的只读汇总；不补填旧累计的日期，不写回原记录。
 nonisolated struct ListeningReviewData: Sendable {
@@ -16,19 +17,61 @@ nonisolated struct ListeningReviewData: Sendable {
         var cumulative = 0.0
         var days: [String: Double] = [:]
 
-        init(_ source: Source) {
+        init(_ source: Source, onlyDays: Set<String>? = nil) {
             let record = WorkListeningRecord.read(source.restoredListening)
             cumulative = record?.history.seconds ?? 0
             days = record?.history.days ?? [:]
+            if let onlyDays { days = days.filter { onlyDays.contains($0.key) } }
             for track in source.tracks {
                 let baseline = track.id.flatMap { record?.counters[$0.uuidString] }
                 cumulative += max(0, (track.cumulative.isFinite ? max(0, track.cumulative) : 0) - (baseline?.seconds ?? 0))
-                for day in ListeningHistory.decode(track.days) where day.seconds.isFinite && day.seconds > 0 {
+                for day in ListeningHistory.decode(track.days) where day.seconds.isFinite && day.seconds > 0 && (onlyDays?.contains(day.day) ?? true) {
                     days[day.day, default: 0] += max(0, day.seconds - (baseline?.days[day.day] ?? 0))
                 }
             }
         }
     }
+    /// 在调用方的 context 内冻结值，不把 SwiftData 对象传给计算任务。
+    nonisolated static func monthlySources(in context: ModelContext, excluding excluded: Set<UUID>, including included: Set<UUID>? = nil) throws -> [Source] {
+        let query = FetchDescriptor<Work>(predicate: #Predicate { !$0.isHidden && $0.trashedAt == nil })
+        return try context.fetch(query).compactMap { work in
+            try Task.checkCancellation()
+            guard !excluded.contains(work.id), included?.contains(work.id) ?? true else { return nil }
+            let tracks = WorkVisibility.visibleTracks(in: work).compactMap { track -> TrackSource? in
+                guard let days = track.listeningDays else { return nil }
+                return TrackSource(cumulative: 0, days: days, id: track.id)
+            }
+            guard !tracks.isEmpty || work.restoredListening != nil else { return nil }
+            return Source(id: work.id, tracks: tracks, restoredListening: work.restoredListening)
+        }
+    }
+
+    /// 月报只保留所选日期的汇总和每天的第一名，不创建全历史回顾对象。
+    @concurrent static func monthlyOverview(
+        sources: [Source], days: Set<String>, excluding excluded: Set<UUID>
+    ) async throws -> (totals: [String: Double], winners: [String: UUID], works: [UUID: Double], workDays: [UUID: Set<String>]) {
+        var totals: [String: Double] = [:]
+        var leaders: [String: (id: UUID, seconds: Double)] = [:]
+        var workTotals: [UUID: Double] = [:]
+        var workDays: [UUID: Set<String>] = [:]
+        var visited = Set<UUID>()
+        for source in sources where !excluded.contains(source.id) && visited.insert(source.id).inserted {
+            try Task.checkCancellation()
+            let work = WorkTotal(source, onlyDays: days)
+            for (day, seconds) in work.days where seconds.isFinite && seconds > 0 {
+                totals[day, default: 0] += seconds
+                workTotals[source.id, default: 0] += seconds
+                workDays[source.id, default: []].insert(day)
+                if let current = leaders[day],
+                   current.seconds > seconds || (current.seconds == seconds && current.id.uuidString < source.id.uuidString) {
+                    continue
+                }
+                leaders[day] = (source.id, seconds)
+            }
+        }
+        return (totals, leaders.mapValues(\.id), workTotals, workDays)
+    }
+
     let revision = UUID()
     private var works: [UUID: WorkTotal] = [:]
     private var dates: [String: Date] = [:]

@@ -101,7 +101,7 @@ nonisolated struct LibraryWorkInfo: Sendable {
         actors = WorkCV.names(overview: overview, customCV: customCV, customCVAliases: customCVAliases).joined(separator: "、")
         circle = (overview.effectiveFields["社团"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         released = Self.releaseDate(in: overview)
-        purchased = Self.date(overview.effectiveFields["购入时间"] ?? overview.effectiveFields["购入日期"])
+        purchased = Self.purchaseDate(in: overview)
         price = PurchaseStatistics.price(overview.effectiveFields["购入价"])
     }
 
@@ -127,6 +127,11 @@ nonisolated struct LibraryWorkInfo: Sendable {
         let names = WorkCV.split(text)
         return Array(Set(names.map { $0.precomposedStringWithCanonicalMapping }))
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    static func purchaseDate(in overview: WorkOverview) -> Date? {
+        let fields = overview.effectiveFields
+        return date(fields["购入时间"] ?? fields["购入日期"])
     }
 
     static func releaseDate(in overview: WorkOverview) -> Date? {

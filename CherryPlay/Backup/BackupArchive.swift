@@ -1,5 +1,7 @@
 import Foundation
 import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 import ZIPFoundation
 
 nonisolated struct PreparedBackup: Sendable {
@@ -63,6 +65,10 @@ nonisolated enum BackupArchive {
                        update: @Sendable (String, Double) -> Void) throws -> URL {
         var manifest = snapshot
         var sources: [String: URL] = [:]
+        let usesPreviews = manifest.version == 4 && manifest.isLightweight
+        let previews = directory.appendingPathComponent("ImagePreviews", isDirectory: true)
+        defer { if usesPreviews { try? FileManager.default.removeItem(at: previews) } }
+        var legacyArtwork: [UUID: Set<String>] = [:]
         let legacyPortraits = Dictionary(grouping: (manifest.pickProfiles ?? []).compactMap {
             PickPhoto.read($0.customPhoto)
         }.filter { $0.assetFilename == nil }, by: \.workID)
@@ -70,32 +76,40 @@ nonisolated enum BackupArchive {
             try check(progress)
             let work = manifest.works[index]
             if work.mediaDirectory.isEmpty { continue }
-            let savedArchive = WorkMetadataArchive.read(work.overviewArchive)
+            var savedArchive = WorkMetadataArchive.read(work.overviewArchive)
             let imageDirectory = savedArchive?.legacyImageDirectory ?? work.mediaDirectory
             if var portable = savedArchive {
                 portable.legacyImageDirectory = nil
                 if portable.defaultCoverPath == nil { portable.defaultCoverPath = try ArchiveAssets.cover(directory: imageDirectory) }
                 manifest.works[index].overviewArchive = try portable.encoded()
+                savedArchive?.defaultCoverPath = portable.defaultCoverPath
             }
             let portraits = Set((legacyPortraits[work.id] ?? []).map(\.path))
             let otherImages = portraits.union((savedArchive?.imagePaths ?? [:]).values)
                 .union([savedArchive?.defaultCoverPath].compactMap { $0 })
             let independentlySaved = manifest.version == 4
                 ? Set((savedArchive?.documentImages ?? [:]).keys).subtracting(otherImages) : []
-            if manifest.version == 4, !BackupManifest.mediaPath(work.mediaDirectory) {
-                // 新目录只读取仍以相对路径保存的旧档案图，不扫描源文件夹中的图库。
-                var paths = portraits
-                if savedArchive?.legacyImageDirectory != nil { paths.formUnion(try ArchiveAssets.paths(directory: imageDirectory)) }
-                if let archive = savedArchive {
-                    if archive.coverImage == nil, let cover = archive.defaultCoverPath { paths.insert(cover) }
-                    for (key, path) in archive.imagePaths ?? [:]
-                        where (key == "cover" ? archive.coverImage : archive.roleImages?[key]) == nil {
-                        paths.insert(path)
-                    }
-                    let organization = WorkDocumentOrganization.read(work.documentOrganization)
-                    paths.formUnion(WorkDocumentStore.legacyImagePaths(archive, indexed: organization.order + organization.excluded))
+            var paths = portraits
+            if let archive = savedArchive {
+                if archive.coverImage == nil, let cover = archive.defaultCoverPath { paths.insert(cover) }
+                for (key, path) in archive.imagePaths ?? [:]
+                    where (key == "cover" ? archive.coverImage : archive.roleImages?[key]) == nil {
+                    paths.insert(path)
                 }
-                paths.subtract(independentlySaved)
+            }
+            let organization = WorkDocumentOrganization.read(work.documentOrganization)
+            let documents = savedArchive.map {
+                WorkDocumentStore.legacyImagePaths($0, indexed: organization.order + organization.excluded)
+                    .union(($0.documentImages ?? [:]).keys)
+            } ?? []
+            if usesPreviews { legacyArtwork[work.id] = paths.subtracting(documents) }
+            paths.formUnion(documents)
+            paths.subtract(independentlySaved)
+            if manifest.version == 4, !BackupManifest.mediaPath(work.mediaDirectory) {
+                if !usesPreviews, savedArchive?.legacyImageDirectory != nil {
+                    paths.formUnion(try ArchiveAssets.paths(directory: imageDirectory))
+                    paths.subtract(independentlySaved)
+                }
                 if !paths.isEmpty {
                     for path in paths.sorted() {
                         try check(progress)
@@ -131,6 +145,7 @@ nonisolated enum BackupArchive {
                     guard values.isRegularFile == true else { throw BackupError.unsafePath }
                     let image = ArchiveAssets.imageExtensions.contains(file.pathExtension.lowercased())
                     if manifest.isLightweight && (!image || independentlySaved.contains(path)) { continue }
+                    if usesPreviews, savedArchive != nil, !paths.contains(path) { continue }
                     let source = image ? ArchiveAssets.legacyImage(directory: imageDirectory, path: path) ?? file : file
                     let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize
                     guard let size else { throw BackupError.incomplete }
@@ -140,6 +155,7 @@ nonisolated enum BackupArchive {
                 if let walkError { throw walkError }
             }
             for path in try ArchiveAssets.paths(directory: imageDirectory) where !collected.contains(path) && !independentlySaved.contains(path) {
+                if usesPreviews, savedArchive != nil, !paths.contains(path) { continue }
                 let source = try ArchiveAssets.target(directory: imageDirectory, path: path)
                 let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey])
                 guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize else { throw BackupError.incomplete }
@@ -147,6 +163,18 @@ nonisolated enum BackupArchive {
                 manifest.files.append(item); sources[item.archivePath] = source
             }
             manifest.works[index].directories.sort()
+        }
+        if usesPreviews {
+            try FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true)
+            for index in manifest.files.indices {
+                try check(progress)
+                let item = manifest.files[index]
+                guard legacyArtwork[item.workID]?.contains(item.path) == true,
+                      let source = sources[item.archivePath],
+                      let preview = try previewImage(source, in: previews, keepFormat: true) else { continue }
+                manifest.files[index].size = try imageSize(preview)
+                sources[item.archivePath] = preview
+            }
         }
         manifest.files.sort { $0.archivePath < $1.archivePath }
         manifest.greetingImages = try Set(HomeGreetingPreferences.allEntries(in: manifest.preferences.strings).compactMap { $0.image?.filename }).sorted().map { filename in
@@ -158,9 +186,11 @@ nonisolated enum BackupArchive {
             return item
         }
         if manifest.version == 4 {
+            let previewSources = usesPreviews
+                ? try prepareArtworkPreviews(&manifest, in: previews, progress: progress) : [:]
             manifest.archiveImages = try manifest.adoptedImagePaths().sorted().map { path in
                 try check(progress)
-                let file = try safeURL(path, in: ArchiveAssets.root())
+                let file = try previewSources[path] ?? safeURL(path, in: ArchiveAssets.root())
                 let item = BackupArchiveImage(path: path, size: try imageSize(file), sha256: String(repeating: "0", count: 64))
                 sources[item.archivePath] = file
                 return item
@@ -216,6 +246,82 @@ nonisolated enum BackupArchive {
             return index.subdata(in: Int(position)..<(Int(position) + count))
         }
         update("备份文件已生成", 1)
+        return output
+    }
+
+    /// 预览图使用新的档案文件名，恢复到原资料库时也不会覆盖高清副本。
+    private static func prepareArtworkPreviews(_ manifest: inout BackupManifest, in directory: URL,
+                                               progress: Progress) throws -> [String: URL] {
+        let documentPaths = Set(manifest.works.flatMap { work in
+            (WorkMetadataArchive.read(work.overviewArchive)?.documentImages ?? [:]).values.map {
+                "Works/\($0.owner.uuidString)/Images/\($0.filename)"
+            }
+        })
+        var replacements: [String: String] = [:]
+        var sources: [String: URL] = [:]
+        func previewFilename(_ filename: String, prefix: String) throws -> String {
+            try check(progress)
+            let path = prefix + filename
+            if let replacement = replacements[path] { return replacement }
+            guard !documentPaths.contains(path) else { return filename }
+            let source = try safeURL(path, in: ArchiveAssets.root())
+            guard let preview = try previewImage(source, in: directory, keepFormat: false) else {
+                replacements[path] = filename
+                return filename
+            }
+            replacements[path] = preview.lastPathComponent
+            sources[prefix + preview.lastPathComponent] = preview
+            return preview.lastPathComponent
+        }
+        for index in manifest.works.indices {
+            guard var archive = WorkMetadataArchive.read(manifest.works[index].overviewArchive),
+                  archive.coverImage != nil || archive.roleImages?.isEmpty == false else { continue }
+            let owner = manifest.works[index].id
+            func preview(_ image: ArchivedWorkImage) throws -> ArchivedWorkImage {
+                guard image.valid, image.owner == owner else { throw BackupError.invalid }
+                let filename = try previewFilename(image.filename, prefix: "Works/\(owner.uuidString)/Images/")
+                return ArchivedWorkImage(owner: owner, filename: filename)
+            }
+            archive.coverImage = try archive.coverImage.map(preview)
+            archive.roleImages = try archive.roleImages?.mapValues(preview)
+            manifest.works[index].overviewArchive = try archive.encoded()
+        }
+        for index in manifest.pickProfiles?.indices ?? 0..<0 {
+            if var photo = PickPhoto.read(manifest.pickProfiles?[index].customPhoto), let filename = photo.assetFilename {
+                photo.assetFilename = try previewFilename(filename, prefix: "ProfileImages/")
+                manifest.pickProfiles?[index].customPhoto = try BackupManifest.encoder().encode(photo)
+            }
+            if var entry = DetachedPickArchive.read(manifest.pickProfiles?[index].archivedEntryData), let filename = entry.coverAsset {
+                entry.coverAsset = try previewFilename(filename, prefix: "ProfileImages/")
+                manifest.pickProfiles?[index].archivedEntryData = try BackupManifest.encoder().encode(entry)
+            }
+        }
+        return sources
+    }
+
+    private static func previewImage(_ url: URL, in directory: URL, keepFormat: Bool) throws -> URL? {
+        let originalSize = try imageSize(url)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let format = CGImageSourceGetType(source),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) > 1200 || originalSize > 256 * 1024,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: min(1200, max(width, height))
+              ] as CFDictionary) else { return nil }
+        let transparent = [.first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly].contains(image.alphaInfo)
+        let previewType: UTType = transparent ? .png : .jpeg
+        let outputType = keepFormat ? format : previewType.identifier as CFString
+        let ext = keepFormat ? url.pathExtension : (transparent ? "png" : "jpg")
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, outputType, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        guard CGImageDestinationFinalize(destination), data.length < originalSize else { return nil }
+        let output = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+        try (data as Data).write(to: output, options: .atomic)
         return output
     }
 

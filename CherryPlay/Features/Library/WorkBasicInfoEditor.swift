@@ -27,6 +27,7 @@ struct WorkBasicInfoEditor: View {
     }
 
     private func valuePlaceholder(_ name: String) -> String {
+        if WorkInfoEditing.key(name) == DLsiteMetadataDraft.officialPriceField { return "金额（pt）" }
         if WorkInfoEditing.key(name) == "购入价" { return "金额（\(purchaseUnit.code)）" }
         return isDate(name) ? "日期：年-月-日" : "项目内容"
     }
@@ -43,6 +44,7 @@ struct WorkBasicInfoEditor: View {
                             CompactEditorGroup {
                                 HStack(alignment: .center, spacing: 8) {
                                     TextField(valuePlaceholder(row.name), text: $row.value, axis: .vertical)
+                                        .keyboardType(WorkInfoEditing.key(row.name) == DLsiteMetadataDraft.officialPriceField ? .numberPad : .default)
                                         .lineLimit(1...5).accessibilityLabel("\(row.name)内容")
                                     Button(role: .destructive) {
                                         rows.removeAll { $0.id == row.id }; restoring = false
@@ -68,7 +70,10 @@ struct WorkBasicInfoEditor: View {
                             .foregroundStyle(theme.palette.secondaryText).accessibilityAddTraits(.isHeader)
                         Menu {
                             ForEach(WorkInfoEditing.defaults, id: \.self) { name in
-                                Button(name == "购入时间" ? "购入日期" : name) { rows.append(WorkInfoRow(name: name, value: "")); restoring = false }
+                                let label = name == DLsiteMetadataDraft.officialPriceField ? DLsiteMetadataDraft.officialPriceLabel : name
+                                Button(label == "购入时间" ? "购入日期" : label) {
+                                    rows.append(WorkInfoRow(name: label, value: "")); restoring = false
+                                }
                                     .disabled(rows.contains { WorkInfoEditing.key($0.name) == name })
                             }
                         } label: { WorkEditorSecondaryLabel("添加默认项目", symbol: "plus.circle") }

@@ -117,6 +117,7 @@ struct DLsiteMetadataPicker: View {
             value("社团", draft.circle)
             value("CV", draft.voiceActors.isEmpty ? nil : draft.voiceActors.joined(separator: "、"))
             value("发售日", draft.releaseDate)
+            if let price = draft.officialPriceJPY { value(DLsiteMetadataDraft.officialPriceLabel, price.formatted() + " pt") }
             if !draft.scenarioWriters.isEmpty { value("编剧", draft.scenarioWriters.joined(separator: "、")) }
             if !draft.illustrators.isEmpty { value("插画", draft.illustrators.joined(separator: "、")) }
             if let cover {

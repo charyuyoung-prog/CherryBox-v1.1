@@ -203,7 +203,7 @@ struct WorkDetailSheet: View {
             VStack(alignment: .leading, spacing: 16) {
                 ForEach(rows, id: \.key) { row in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(row.key == "声优" ? "CV" : row.key).foregroundStyle(theme.palette.secondaryText)
+                        Text(row.key == DLsiteMetadataDraft.officialPriceField ? DLsiteMetadataDraft.officialPriceLabel : (row.key == "声优" ? "CV" : row.key)).foregroundStyle(theme.palette.secondaryText)
                         if row.key == "购入价", let price = PurchaseStatistics.price(overview.effectiveFields[row.key]) {
                             purchaseUnit.amountLine(price).textSelection(.enabled)
                         } else {
@@ -222,7 +222,7 @@ struct WorkDetailSheet: View {
     }
 
     private func informationKeys(_ fields: [String: String]) -> [String] {
-        let defaults = ["标题", "销售平台", "车牌", "社团", "声优", "发售日", "更新日", "编剧", "插画", "购入价", "购入时间"]
+        let defaults = ["标题", "销售平台", "车牌", "社团", "声优", "发售日", "更新日", "编剧", "插画", DLsiteMetadataDraft.officialPriceField, "购入价", "购入时间"]
         return defaults + fields.keys.filter { !defaults.contains($0) && !WorkInfoEditing.isLegacySeriesField($0) && !["发售日期", "购入日期", "CV", "聲優", "平台", "币种"].contains($0) }.sorted()
     }
 
@@ -233,6 +233,7 @@ struct WorkDetailSheet: View {
         case "声优": WorkCV.names(overview: overview, customCV: work.customCV, customCVAliases: work.customCVAliases).joined(separator: "、")
         case "发售日": fields["发售日"] ?? fields["发售日期"]
         case "购入时间": fields["购入时间"] ?? fields["购入日期"]
+        case DLsiteMetadataDraft.officialPriceField: fields[key].flatMap { Int($0) }.map { $0.formatted() + " pt" } ?? fields[key]
         case "购入价": PurchaseStatistics.price(fields[key]).map { purchaseUnit.money($0) } ?? fields[key]
         default: fields[key]
         }

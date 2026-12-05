@@ -348,6 +348,7 @@ enum PickProfileStore {
     @discardableResult
     static func create(name: String, works: [Work], silhouette: String, builtinAdjustment: ArtworkAdjustment? = nil,
                        localImage: URL? = nil, roleCV: WorkRoleCV.Assignment? = nil, introduction: String? = nil,
+                       occupation: String = "",
                        in context: ModelContext) async throws -> PickEntry {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw PickProfileError.emptyName }
@@ -384,6 +385,16 @@ enum PickProfileStore {
         }
         try pending.validate(id: profile.catalogID, in: context)
         var entry = pending.source
+        let occupation = occupation.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !occupation.isEmpty {
+            var fields = entry.fields
+            if let index = fields.firstIndex(where: \.isOccupation) {
+                fields[index].value = occupation
+            } else {
+                fields.append(PickProfileField(label: PickProfileField.occupationLabel, value: occupation))
+            }
+            profile.customFields = try JSONEncoder().encode(fields)
+        }
         let priorRoles = firstWork.customRoleCVs
         if let roleCV {
             if let priorRoles, !WorkRoleCV.valid(priorRoles) { throw WorkRoleCVError.invalid }

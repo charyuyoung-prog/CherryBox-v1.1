@@ -18,6 +18,9 @@ nonisolated struct DLsiteMetadataDraft: Sendable {
     var scenarioWriters: [String] = []
     var illustrators: [String] = []
     var circleMetadataURL: URL? = nil
+    var officialPriceJPY: Int? = nil
+    static let officialPriceLabel = "DLsite原价"
+    static let officialPriceField = "DLsite原价（日元）"
 
     /// 写入官方资料区；用户在草稿里的改名／CV另存为覆盖值。
     var sourceFields: [String: String] {
@@ -28,6 +31,7 @@ nonisolated struct DLsiteMetadataDraft: Sendable {
         fields["社团资料来源"] = circleMetadataURL?.absoluteString
         if !voiceActors.isEmpty { fields["声优"] = voiceActors.joined(separator: "、") }
         fields["发售日"] = releaseDate
+        fields[Self.officialPriceField] = officialPriceJPY.map { String($0) }
         fields["来源封面地址"] = coverURL?.absoluteString
         fields["翻译版本主页面RJ"] = descriptionParentCode
         if !scenarioWriters.isEmpty { fields["编剧"] = scenarioWriters.joined(separator: "、") }
@@ -88,6 +92,8 @@ nonisolated struct DLsiteMetadataClient: Sendable {
         try Task.checkCancellation()
         guard let code = Self.code(from: input) else { throw DLsiteMetadataError.invalidCode }
         let (product, metadataURL) = try await fetchProduct(code)
+        let site = ["home", "maniax", "girls", "bl"].contains(product.site_id ?? "") ? product.site_id! : "maniax"
+        async let officialPrice = fetchOfficialPrice(code: code, site: site)
         let info = product.translation_info
         let originalCode = info?.original_workno.flatMap { Self.code(from: $0) }
         let translated = info?.is_original == false || info?.parent_workno != nil || (info?.original_workno != nil && originalCode != code)
@@ -108,10 +114,11 @@ nonisolated struct DLsiteMetadataClient: Sendable {
                 // 原作不可用时仅缺社团，其余所选版本资料仍可预览。
             }
         }
-        let site = ["home", "maniax", "girls", "bl"].contains(product.site_id ?? "") ? product.site_id! : "maniax"
         let parent = product.translation_info?.parent_workno.flatMap { Self.code(from: $0) }
         let linkedPage = Self.linkedTranslationPage(from: input, code: code)
         let suffix = parent == nil && linkedPage == nil ? "" : "/?translation=\(code)"
+        let officialPriceJPY = await officialPrice
+        try Task.checkCancellation()
         return DLsiteMetadataDraft(
             code: code, title: Self.clean(product.work_name), circle: circle,
             voiceActors: Self.names(product.creaters?.voice_by ?? []),
@@ -119,7 +126,8 @@ nonisolated struct DLsiteMetadataClient: Sendable {
             productURL: URL(string: "https://www.dlsite.com/\(site)/work/=/product_id/\(code).html\(suffix)")!,
             metadataURL: metadataURL, fetchedAt: Date(), descriptionParentCode: parent, linkedDescriptionURL: linkedPage,
             scenarioWriters: Self.names(product.creaters?.scenario_by ?? []),
-            illustrators: Self.names(product.creaters?.illust_by ?? []), circleMetadataURL: circleURL
+            illustrators: Self.names(product.creaters?.illust_by ?? []), circleMetadataURL: circleURL,
+            officialPriceJPY: officialPriceJPY
         )
     }
 
@@ -164,6 +172,29 @@ nonisolated struct DLsiteMetadataClient: Sendable {
             throw DLsiteMetadataError.mismatchedCode
         }
         return (product, metadataURL)
+    }
+
+    private func fetchOfficialPrice(code: String, site: String) async -> Int? {
+        var components = URLComponents(string: "https://www.dlsite.com/\(site)/product/info/ajax")!
+        components.queryItems = [URLQueryItem(name: "product_id", value: code)]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              http.url?.scheme == "https", http.url?.host == "www.dlsite.com",
+              (200...299).contains(http.statusCode), data.count <= 2 * 1_024 * 1_024 else { return nil }
+        return Self.officialPrice(in: data, code: code)
+    }
+
+    static func officialPrice(in data: Data, code: String) -> Int? {
+        struct Pricing: Decodable {
+            let official_price: Int?
+        }
+        guard let price = (try? JSONDecoder().decode([String: Pricing].self, from: data))?[code]?.official_price,
+              price >= 0 else { return nil }
+        return price
     }
 
     private static func clean(_ value: String?) -> String? {

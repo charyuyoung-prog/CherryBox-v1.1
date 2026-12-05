@@ -201,7 +201,7 @@ struct RosterCharacterCard: View {
     }
 
     private var personalInformation: String {
-        "\(field(["年龄", "年齡", "年齢", "age"])) · \(field(["职业", "職業", "occupation"]))"
+        "\(field(["年龄", "年齡", "年齢", "age"])) · \(field(PickProfileField.occupationLabels))"
     }
 
     /// 单行文本超出可用宽度时左右滑动，不靠换行增加卡片高度。

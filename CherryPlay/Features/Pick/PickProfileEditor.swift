@@ -21,7 +21,7 @@ struct PickProfileEditor: View {
     @State private var fields: [FieldDraft]
     @State private var detailLayout: PickProfileLayout
     @State private var draggedSectionID: String?
-    private let sectionDragType = "com.cherrybox.player.person-section-draft-order"
+    private let sectionDragType = "com.sophie.CherryPlay.person-section-draft-order"
     @State private var portrait: String
     @State private var error: String?
     @State private var saving = false
@@ -34,7 +34,22 @@ struct PickProfileEditor: View {
         let id = UUID()
         var label: String
         var value: String
+        var isDefaultOccupation = false
         var field: PickProfileField { PickProfileField(label: label, value: value) }
+        var fieldToSave: PickProfileField? {
+            if isDefaultOccupation, label == PickProfileField.occupationLabel,
+               value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            return field
+        }
+    }
+
+    private static func drafts(for fields: [PickProfileField], layout: PickProfileLayout) -> [FieldDraft] {
+        let defaultOccupation = fields.contains(where: \.isOccupation)
+            ? nil : PickProfileField(label: PickProfileField.occupationLabel, value: "")
+        let editableFields = fields + [defaultOccupation].compactMap { $0 }
+        return layout.displayFields(editableFields).map {
+            FieldDraft(label: $0.label, value: $0.value, isDefaultOccupation: $0 == defaultOccupation)
+        }
     }
     init(entry: PickEntry, profile: PickProfile?, works: [Work]) {
         self.entry = entry; self.profile = profile; self.works = works
@@ -46,7 +61,7 @@ struct PickProfileEditor: View {
         _name = State(initialValue: current.name)
         _introduction = State(initialValue: current.introduction)
         _detailLayout = State(initialValue: current.detailLayout)
-        _fields = State(initialValue: current.detailLayout.displayFields(current.fields).map { FieldDraft(label: $0.label, value: $0.value) })
+        _fields = State(initialValue: Self.drafts(for: current.fields, layout: current.detailLayout))
         _portrait = State(initialValue: profile?.silhouette ?? "")
     }
     private var source: PickEntry { detachedSource ?? entry.usingSource(sourceID) }
@@ -148,7 +163,7 @@ struct PickProfileEditor: View {
                             defer { saving = false; saveTask = nil }
                             do {
                                 try await PickProfileStore.save(entry: entry, sourceWorkID: sourceID, name: name,
-                                    fields: fields.map(\.field), introduction: introduction,
+                                    fields: fields.compactMap(\.fieldToSave), introduction: introduction,
                                     silhouette: portrait.isEmpty ? nil : portrait, resetToSource: restoredSource,
                                     detailLayout: detailLayout, expected: expectedProfile, in: context)
                                 dismiss()
@@ -162,7 +177,7 @@ struct PickProfileEditor: View {
                 Button("恢复来源文字", role: .destructive) {
                     name = source.name; introduction = source.introduction
                     detailLayout.usesCustomFieldOrder = false
-                    fields = detailLayout.displayFields(source.fields).map { FieldDraft(label: $0.label, value: $0.value) }
+                    fields = Self.drafts(for: source.fields, layout: detailLayout)
                     restoredSource = true
                 }
             }
@@ -271,8 +286,8 @@ struct PickProfileEditor: View {
         let previous = detachedSource ?? entry.usingSource(old), next = detachedSource ?? entry.usingSource(new)
         if name == previous.name && (profile?.customName == nil || restoredSource) { name = next.name }
         if introduction == previous.introduction && (profile?.customIntroduction == nil || restoredSource) { introduction = next.introduction }
-        if !detailLayout.usesCustomFieldOrder && fields.map(\.field) == detailLayout.displayFields(previous.fields) && (profile?.customFields == nil || restoredSource) {
-            fields = detailLayout.displayFields(next.fields).map { FieldDraft(label: $0.label, value: $0.value) }
+        if !detailLayout.usesCustomFieldOrder && fields.compactMap(\.fieldToSave) == detailLayout.displayFields(previous.fields) && (profile?.customFields == nil || restoredSource) {
+            fields = Self.drafts(for: next.fields, layout: detailLayout)
         }
     }
 }

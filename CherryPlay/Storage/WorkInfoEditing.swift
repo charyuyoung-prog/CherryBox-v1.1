@@ -8,10 +8,11 @@ nonisolated struct WorkInfoRow: Identifiable {
 }
 
 nonisolated enum WorkInfoEditing {
-    static let defaults = ["销售平台", "车牌", "发售日", "更新日", "编剧", "插画", "购入价", "购入时间", "翻译"]
+    static let defaults = ["销售平台", "车牌", "发售日", "更新日", "编剧", "插画", DLsiteMetadataDraft.officialPriceField, "购入价", "购入时间", "翻译"]
     static func key(_ name: String) -> String {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         switch clean {
+        case DLsiteMetadataDraft.officialPriceLabel: return DLsiteMetadataDraft.officialPriceField
         case "发售日期": return "发售日"
         case "购入日期": return "购入时间"
         case "CV", "聲優": return "声优"
@@ -42,9 +43,9 @@ nonisolated enum WorkInfoEditing {
                 && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let initial = !hasBasicInfo && overview.userFields?.isEmpty != false
-            ? ["车牌", "购入价", "购入时间", "发售日", "翻译"] : []
+            ? ["车牌", DLsiteMetadataDraft.officialPriceField, "购入价", "购入时间", "发售日", "翻译"] : []
         let names = initial + keys.filter { !initial.contains($0) }
-        return names.map { WorkInfoRow(name: $0, value: values[$0] ?? "") }
+        return names.map { WorkInfoRow(name: $0 == DLsiteMetadataDraft.officialPriceField ? DLsiteMetadataDraft.officialPriceLabel : $0, value: values[$0] ?? "") }
     }
     static func date(_ text: String) -> Date? {
         let formatter = DateFormatter()
@@ -63,7 +64,7 @@ nonisolated enum WorkInfoEditing {
         return formatter.string(from: date)
     }
     enum EditError: LocalizedError {
-        case name, duplicate, date, price, changed, legacySeries
+        case name, duplicate, date, price, officialPrice, changed, legacySeries
         var errorDescription: String? {
             switch self {
             case .name: "项目名称不能留空。作品名称、社团和 CV 请使用各自的编辑入口。"
@@ -71,6 +72,7 @@ nonisolated enum WorkInfoEditing {
             case .duplicate: "项目名称重复，请合并同一项目。"
             case .date: "日期请填写真实的年月日，例如 2026-10-09。"
             case .price: "购入价请填写大于或等于 0 的数字。"
+            case .officialPrice: "DLsite原价请填写大于或等于 0 的整数。"
             case .changed: "作品资料已变化，请重新打开编辑页。"
             }
         }
@@ -87,6 +89,8 @@ nonisolated enum WorkInfoEditing {
             guard values[name] == nil else { throw EditError.duplicate }
             if !restoring, value != previous[name], ["发售日", "更新日", "购入时间"].contains(name), !value.isEmpty, date(value) == nil { throw EditError.date }
             if !restoring, value != previous[name], name == "购入价", !value.isEmpty, PurchaseStatistics.price(value) == nil { throw EditError.price }
+            if !restoring, value != previous[name], name == DLsiteMetadataDraft.officialPriceField,
+               !value.isEmpty { try validateOfficialPrice(value) }
             values[name] = value
         }
         var archive = WorkMetadataArchive.read(work.overviewArchive) ?? WorkMetadataArchive(overview)
@@ -122,10 +126,16 @@ nonisolated enum WorkInfoEditing {
         }
         do { try context.save() } catch { (work.overviewArchive, work.salesPlatform) = old; throw error }
     }
+    private static func validateOfficialPrice(_ value: String) throws {
+        guard let amount = Int(value), amount >= 0 else { throw EditError.officialPrice }
+    }
+
     @MainActor static func saveStatisticsBatch(key: String, value: String, replaceExisting: Bool,
                                                inputs: [ContributorRenameStore.Input], in context: ModelContext) async throws -> Int {
         if key == "购入价" {
             guard PurchaseStatistics.price(value) != nil else { throw EditError.price }
+        } else if key == DLsiteMetadataDraft.officialPriceField {
+            try validateOfficialPrice(value)
         } else {
             guard ["发售日", "购入时间"].contains(key), date(value) != nil else { throw EditError.date }
         }

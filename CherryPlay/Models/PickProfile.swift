@@ -66,6 +66,11 @@ nonisolated struct PickProfileField: Codable, Equatable, Sendable {
     var label: String
     var value: String
 
+    static let occupationLabel = "职业"
+    static let occupationLabels = [occupationLabel, "職業", "工作", "occupation"]
+
+    var isOccupation: Bool { Self.occupationLabels.contains(PickCatalog.normalized(label)) }
+
     /// 只规定显示顺序，不改写来源资料或用户保存的字段顺序。
     static func orderedForDisplay(_ fields: [Self]) -> [Self] {
         fields.enumerated().sorted { lhs, rhs in

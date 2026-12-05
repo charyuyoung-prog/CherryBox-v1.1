@@ -26,6 +26,7 @@ $(SRCROOT)/CherryPlay/Features/Home/HomeLaterListeningRow.swift
 $(SRCROOT)/CherryPlay/Features/Home/HomeListeningRanking.swift
 $(SRCROOT)/CherryPlay/Features/Home/HomeView.swift
 $(SRCROOT)/CherryPlay/Features/Home/HomeWelcomeBanner.swift
+$(SRCROOT)/CherryPlay/Features/Home/MonthlyListeningSummary.swift
 $(SRCROOT)/CherryPlay/Features/Library
 $(SRCROOT)/CherryPlay/Features/Library/ArtworkGestureEditor.swift
 $(SRCROOT)/CherryPlay/Features/Library/BrowsePager.swift

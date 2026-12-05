@@ -35,6 +35,7 @@ struct HomeView: View {
     @State private var dutyPickIDs: [String] = []
     @AppStorage(HomeDutySelection.key) private var savedDutySelection = ""
     @State private var dutyClockRevision = 0
+    @State private var showingMonthlySummary = false
     @AppStorage(HomeHeaderPreferences.titleKey) private var headerTitle = "Cherry"
     @AppStorage(HomeHeaderPreferences.enabledKey) private var headerEnabled = true
     @AppStorage(HomeHeaderPreferences.greetingKey) private var headerGreeting = "欢迎回来。"
@@ -87,6 +88,9 @@ struct HomeView: View {
                                 .padding(.horizontal, 20)
                                 .frame(maxWidth: 760).frame(maxWidth: .infinity)
                         }
+                        toolsShelf
+                            .padding(.horizontal, 20)
+                            .frame(maxWidth: 760).frame(maxWidth: .infinity)
                     }
                     .padding(.bottom, 24).playbackContentPadding()
                     .padding(.top, showsHeader ? 0 : 20)
@@ -103,6 +107,12 @@ struct HomeView: View {
             }
             .onDisappear { isHomeVisible = false }
             .foregroundStyle(theme.palette.primaryText)
+            .overlay {
+                if showingMonthlySummary {
+                    MonthlyListeningSummary { showingMonthlySummary = false }
+                        .zIndex(1)
+                }
+            }
             .navigationTitle("")
             .toolbar(.hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -435,6 +445,31 @@ struct HomeView: View {
             }
         }
     }
+    private var toolsShelf: some View {
+        HomeSection(title: "工具栏", accessory: { EmptyView() }) {
+            summaryButton("月度总结", icon: "calendar") { showingMonthlySummary = true }
+        }
+    }
+
+    private func summaryButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .foregroundStyle(theme.palette.accent)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.medium))
+                Spacer(minLength: 12)
+                Image(systemName: "chevron.right")
+                    .font(.caption2).foregroundStyle(theme.palette.secondaryText)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: AppLayout.interactionHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func sectionActionLabel(_ title: String, reservesHitArea: Bool = false) -> some View {
         Text(title).font(.caption2.weight(.medium))
             .foregroundStyle(theme.palette.secondaryText)

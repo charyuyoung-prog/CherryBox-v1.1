@@ -3,10 +3,10 @@ import SwiftData
 
 struct WorkStatisticsBatchEditor: View {
     private enum Field: String, CaseIterable, Identifiable {
-        case circle = "社团", cv = "CV", price = "购入价", purchased = "购入日期", released = "发售日期"
+        case circle = "社团", cv = "CV", price = "购入价", officialPrice = "DLsite原价", purchased = "购入日期", released = "发售日期"
 
         var id: Self { self }
-        var key: String { WorkInfoEditing.key(rawValue) }
+        var key: String { self == .officialPrice ? DLsiteMetadataDraft.officialPriceField : WorkInfoEditing.key(rawValue) }
         var isDate: Bool { self == .purchased || self == .released }
         var contributor: ContributorRenameStore.Kind? {
             switch self {
@@ -153,8 +153,8 @@ struct WorkStatisticsBatchEditor: View {
                 if field.isDate {
                     DatePicker(field.rawValue, selection: $date, displayedComponents: .date)
                 } else {
-                    TextField(field.rawValue, text: $text)
-                        .keyboardType(field == .price ? .decimalPad : .default)
+                    TextField(field == .officialPrice ? "金额（pt）" : field.rawValue, text: $text)
+                        .keyboardType(field == .officialPrice ? .numberPad : field == .price ? .decimalPad : .default)
                         .autocorrectionDisabled()
                 }
                 if field.contributor != nil {
@@ -186,7 +186,7 @@ struct WorkStatisticsBatchEditor: View {
             if !selected.insert(row.id).inserted { selected.remove(row.id) }
         } label: {
             HStack(spacing: 10) {
-                CollectionWorkLabel(title: row.title, cover: row.cover, actors: current.isEmpty ? "未填写" : current)
+                CollectionWorkLabel(title: row.title, cover: row.cover, actors: current.isEmpty ? "未填写" : (field == .officialPrice ? current + " pt" : current))
                 CollectionSelectionMark(selected: checked)
             }
             .frame(minHeight: 44).contentShape(Rectangle())

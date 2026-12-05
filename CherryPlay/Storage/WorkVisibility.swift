@@ -17,19 +17,27 @@ enum WorkVisibility {
     static func allowsAudio(path: String, in work: Work) -> Bool {
         AudioRules(work).allows(path: path)
     }
-    static func visibleTracks(in work: Work) -> [Track] {
+    nonisolated static func visibleTracks(in work: Work) -> [Track] {
         guard !work.isDeleted, !work.isHidden, work.trashedAt == nil else { return [] }
+        let local = decodeFolders(work.audioFolderOverrides)
+        let remote = decodeFolders(work.openListFolderOverrides)
         return work.tracks.filter { track in
-            guard !track.isDeleted, track.work != nil else { return false }
-            if track.work?.id != work.id { return allows(track) }
-            return allows(track)
+            guard !track.isDeleted, let owner = track.work else { return false }
+            guard owner.id == work.id, !owner.isDeleted else { return allows(track) }
+            let folders = track.openListFile == nil ? local : remote
+            return folders[(track.relativePath as NSString).deletingLastPathComponent] ?? true
         }
     }
-    static func allows(_ track: Track) -> Bool {
-        guard !track.isDeleted, let work = track.work, !work.isDeleted else { return false }
+
+    nonisolated static func allows(_ track: Track) -> Bool {
+        guard !track.isDeleted, let work = track.work, !work.isDeleted,
+              !work.isHidden, work.trashedAt == nil else { return false }
         let data = track.openListFile == nil ? work.audioFolderOverrides : work.openListFolderOverrides
-        let folders = data.flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
-        return !work.isHidden && work.trashedAt == nil && (folders[(track.relativePath as NSString).deletingLastPathComponent] ?? true)
+        return decodeFolders(data)[(track.relativePath as NSString).deletingLastPathComponent] ?? true
+    }
+
+    private nonisolated static func decodeFolders(_ data: Data?) -> [String: Bool] {
+        data.flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
     }
     static func visibleTracks(_ tracks: [Track]) -> [Track] {
         return tracks.filter { track in

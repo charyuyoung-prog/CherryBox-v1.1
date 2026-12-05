@@ -412,6 +412,7 @@ nonisolated struct WorkPickerRow: Identifiable, Sendable {
         circle = fields["社团"] ?? fields["サークル"] ?? ""
         statisticsFields = [
             "购入价": fields["购入价"],
+            DLsiteMetadataDraft.officialPriceField: fields[DLsiteMetadataDraft.officialPriceField],
             "购入时间": fields["购入时间"] ?? fields["购入日期"],
             "发售日": fields["发售日"] ?? fields["发售日期"]
         ].compactMapValues { $0 }

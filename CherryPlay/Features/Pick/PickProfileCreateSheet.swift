@@ -11,6 +11,7 @@ struct PickProfileCreateSheet: View {
     @Environment(\.appTheme) private var theme
     @Query private var works: [Work]
     @State private var name = ""
+    @State private var occupation = ""
     @State private var portrait = (PickSilhouette.allCases.randomElement() ?? .short).rawValue
     @State private var portraitAdjustment: ArtworkAdjustment?
     @State private var editingBuiltinPortrait = false
@@ -49,6 +50,7 @@ struct PickProfileCreateSheet: View {
                 Group {
                 Section("人物名片") {
                     TextField("姓名或昵称", text: $name, axis: .vertical)
+                    TextField(PickProfileField.occupationLabel, text: $occupation, axis: .vertical)
                     if requiredWork != nil {
                         Picker("CV", selection: $roleCV) {
                             Text("自动匹配").tag(nil as WorkRoleCV.Assignment?)
@@ -151,7 +153,7 @@ struct PickProfileCreateSheet: View {
                             do {
                                 let entry = try await PickProfileStore.create(name: name, works: selected, silhouette: portrait,
                                     builtinAdjustment: portraitAdjustment, localImage: localImage?.file, roleCV: roleCV,
-                                    introduction: hasIntroduction ? introduction : nil, in: context)
+                                    introduction: hasIntroduction ? introduction : nil, occupation: occupation, in: context)
                                 onCreated(entry)
                                 dismiss()
                             } catch is CancellationError { }
