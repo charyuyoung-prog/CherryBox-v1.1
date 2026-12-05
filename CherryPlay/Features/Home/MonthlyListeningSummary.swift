@@ -251,6 +251,8 @@ struct MonthlyListeningSummary: View {
                 .confirmationDialog("导出全部页面", isPresented: $showingExport, titleVisibility: .visible) {
                     Button("全部保存到相册") { exportPosters(toPhotos: true) }
                     Button("分享全部图片") { exportPosters(toPhotos: false) }
+                    Button("保存隐私版到相册") { exportPosters(toPhotos: true, privacyVersion: true) }
+                    Button("分享隐私版") { exportPosters(toPhotos: false, privacyVersion: true) }
                 }
                 .alert("相册", isPresented: Binding(get: { photoMessage != nil }, set: { if !$0 { photoMessage = nil } })) {
                     Button("好", role: .cancel) {}
@@ -595,8 +597,7 @@ struct MonthlyListeningSummary: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.leading, 12)
-                            rankingArtwork(entry, icon: "building.2")
-                                .frame(width: height, height: height)
+                            rankingArtwork(entry, icon: "building.2", width: height, height: height)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .accessibilityHidden(true)
                         }
@@ -639,8 +640,7 @@ struct MonthlyListeningSummary: View {
         .frame(maxWidth: .infinity, minHeight: 128, alignment: .leading)
         .background(alignment: .leading) {
             GeometryReader { geometry in
-                rankingArtwork(entry, icon: "person.fill")
-                    .frame(width: 171, height: geometry.size.height)
+                rankingArtwork(entry, icon: "person.fill", width: 171, height: geometry.size.height)
                     .clipped()
                     .mask(LinearGradient(stops: [.init(color: .black, location: 0),
                                                   .init(color: .black, location: 0.64),
@@ -658,8 +658,7 @@ struct MonthlyListeningSummary: View {
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
                     GeometryReader { geometry in
-                        rankingArtwork(entry, icon: "person.fill")
-                            .frame(width: geometry.size.width, height: geometry.size.height)
+                        rankingArtwork(entry, icon: "person.fill", width: geometry.size.width, height: geometry.size.height)
                             .clipped()
                     }
                 }
@@ -683,15 +682,19 @@ struct MonthlyListeningSummary: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private func rankingArtwork(_ entry: RankedItem, icon: String) -> some View {
-        if let cover = entry.cover {
-            Image(decorative: cover, scale: 1).resizable().scaledToFill()
-        } else if let silhouette = entry.silhouette {
-            Image(silhouette).resizable().scaledToFill()
-        } else {
-            Image(systemName: icon).foregroundStyle(theme.palette.accent)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func rankingArtwork(_ entry: RankedItem, icon: String, width: CGFloat, height: CGFloat) -> some View {
+        Group {
+            if let cover = entry.cover {
+                Image(decorative: cover, scale: 1).resizable().scaledToFill()
+            } else if let silhouette = entry.silhouette {
+                Image(silhouette).resizable().scaledToFill()
+            } else {
+                Image(systemName: icon).foregroundStyle(theme.palette.accent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
+        .frame(width: width, height: height)
+        .modifier(MonthlyCoverSticker(id: entry.cover == nil ? nil : entry.id))
     }
 
     private func rankingRow(_ entry: RankedItem, position: Int, isWork: Bool, featured: Bool) -> some View {
@@ -706,8 +709,7 @@ struct MonthlyListeningSummary: View {
                     .frame(width: 17, alignment: .leading)
                     .accessibilityLabel("第 \(position) 名")
             }
-            rankingArtwork(entry, icon: isWork ? "waveform" : "person.fill")
-            .frame(width: artworkWidth, height: size)
+            rankingArtwork(entry, icon: isWork ? "waveform" : "person.fill", width: artworkWidth, height: size)
             .background(theme.palette.accent.opacity(0.11))
             .clipShape(RoundedRectangle(cornerRadius: isWork ? 10 : size / 2))
             .accessibilityHidden(true)
@@ -887,6 +889,7 @@ struct MonthlyListeningSummary: View {
                             GeometryReader { geometry in
                                 Image(decorative: cover, scale: 1).resizable().scaledToFill()
                                     .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                                    .modifier(MonthlyCoverSticker(id: key))
                             }
                         } else {
                             theme.palette.accent.opacity(daily[key] == nil ? 0.065 : 0.21)
@@ -946,7 +949,8 @@ struct MonthlyListeningSummary: View {
                     metric("与上月相比", value: report.comparison)
                     metric("平均每部", value: report.unit.money(report.summary.average))
                 }
-                purchaseCoverGrid(report.calendarPicks, total: report.summary.count, columnCount: 7, aspectRatio: 1)
+                purchaseCoverGrid(report.calendarPicks, total: report.summary.count, columnCount: 7, aspectRatio: 1,
+                                  overflowCoversTile: true)
                 spendingPie(groups: report.voices, total: report.summary.spending)
             }
         }
@@ -1057,8 +1061,7 @@ struct MonthlyListeningSummary: View {
             .frame(height: height)
             .overlay {
                 GeometryReader { geometry in
-                    rankingArtwork(entry, icon: "waveform")
-                        .frame(width: geometry.size.width, height: geometry.size.height)
+                    rankingArtwork(entry, icon: "waveform", width: geometry.size.width, height: geometry.size.height)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
@@ -1090,19 +1093,21 @@ struct MonthlyListeningSummary: View {
     private static let coverGalleryLimit = 32
 
     private func purchaseCoverGrid(
-        _ entries: [RankedItem], total: Int, columnCount: Int, aspectRatio: CGFloat
+        _ entries: [RankedItem], total: Int, columnCount: Int, aspectRatio: CGFloat, overflowCoversTile: Bool = false
     ) -> some View {
         let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6), count: columnCount)
         let overflow = total - entries.count
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
             ForEach(entries) { entry in
                 dealCover(entry, height: nil, cornerRadius: 0, aspectRatio: aspectRatio)
-                    .overlay(alignment: .bottomTrailing) {
+                    .overlay(alignment: overflowCoversTile ? .center : .bottomTrailing) {
                         if entry.id == entries.last?.id, overflow > 0 {
                             Text("+\(overflow)")
                                 .font(.caption.weight(.semibold)).monospacedDigit()
                                 .lineLimit(1).minimumScaleFactor(0.65)
                                 .padding(4)
+                                .frame(maxWidth: overflowCoversTile ? .infinity : nil,
+                                       maxHeight: overflowCoversTile ? .infinity : nil)
                                 .foregroundStyle(theme.palette.primaryText)
                                 .background(purchasePriceTint)
                         }
@@ -1668,17 +1673,19 @@ struct MonthlyListeningSummary: View {
         seconds < 60 ? "不到 1 分钟" : "\(Int(min(Double(Int32.max), seconds / 60))) 分钟"
     }
 
-    private func exportPosters(toPhotos: Bool) {
+    private func exportPosters(toPhotos: Bool, privacyVersion: Bool = false) {
         guard let month = selectedMonth, (kind == .purchase ? purchase?.date : prepared?.date) == month, !savingPhoto else { return }
         savingPhoto = true
         Task {
             defer { savingPhoto = false }
             let size = CGSize(width: posterWidth, height: posterHeight)
+            let exportStickerSeed = privacyVersion ? UUID() : nil
             var images: [UIImage] = []
             for item in pages {
                 let renderer = ImageRenderer(content: reportPage(item, date: month, exporting: true, height: size.height)
                     .frame(width: size.width, height: size.height, alignment: .topLeading)
                     .environment(\.appTheme, theme)
+                    .environment(\.monthlyStickerSeed, exportStickerSeed)
                     .environment(\.dynamicTypeSize, typeSize))
                 renderer.proposedSize = ProposedViewSize(size)
                 renderer.scale = 3
@@ -1710,6 +1717,31 @@ struct MonthlyListeningSummary: View {
 
 
 
+}
+
+private extension EnvironmentValues {
+    @Entry var monthlyStickerSeed: UUID? = nil
+}
+
+private struct MonthlyCoverSticker: ViewModifier {
+    let id: String?
+    @Environment(\.monthlyStickerSeed) private var seed
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if let id, let seed {
+                let isDog = stickerIsDog(for: id, seed: seed)
+                ArtworkPrivacySticker(isDog: isDog)
+            }
+        }
+    }
+
+    private func stickerIsDog(for id: String, seed: UUID) -> Bool {
+        var hasher = Hasher()
+        hasher.combine(seed)
+        hasher.combine(id)
+        return hasher.finalize().isMultiple(of: 2)
+    }
 }
 
 private struct MonthlySummaryShareSheet: UIViewControllerRepresentable {

@@ -49,7 +49,6 @@ $(SRCROOT)/CherryPlay/Features/Library/WorkAddToListSheet.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkAdditionView.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkArtworkUpdateSheet.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkAudioPicker.swift
-$(SRCROOT)/CherryPlay/Features/Library/WorkAudioReplacementSheet.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkBasicInfoEditor.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkCVEditor.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkCharacterManager.swift
@@ -62,7 +61,6 @@ $(SRCROOT)/CherryPlay/Features/Library/WorkDetailView.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkDocumentEditor.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkFolderAssociationSheet.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkImportFlow.swift
-$(SRCROOT)/CherryPlay/Features/Library/WorkImportPreviewContent.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkIntroductionEditor.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkLegacyCVSheet.swift
 $(SRCROOT)/CherryPlay/Features/Library/WorkLibraryCard.swift

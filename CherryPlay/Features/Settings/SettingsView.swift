@@ -31,6 +31,8 @@ struct SettingsView: View {
     @State private var choosingSeek: String?
     @AppStorage(WorkNamePrivacy.key) private var hideWorkNames = false
     @AppStorage(ArtworkPrivacy.key) private var hideShelfArtwork = false
+    @AppStorage(ArtworkPrivacyMode.key) private var artworkPrivacyMode: ArtworkPrivacyMode = .glass
+    @State private var artworkPrivacyExpanded = false
     @ScaledMetric(relativeTo: .footnote) private var appearanceFontSize = 14.0
     @ScaledMetric(relativeTo: .footnote) private var headingToSectionSpacing = 32.0
     @ScaledMetric(relativeTo: .body) private var settingRowHeight = 52.0
@@ -118,7 +120,18 @@ struct SettingsView: View {
                         }
                         .frame(minHeight: settingRowHeight)
                         .toggleStyle(SettingsCompactToggleStyle())
-                        .accessibilityHint("开启后模糊书架及播放器等应用内图片，文字与操作保持清晰。")
+                        .accessibilityHint("开启后按所选模式遮挡书架及播放器等应用内图片。")
+                        Divider()
+                        settingsDisclosure("隐藏封面模式", symbol: "photo", value: artworkPrivacyMode.rawValue,
+                                           expanded: artworkPrivacyExpanded) { artworkPrivacyExpanded.toggle() }
+                        if artworkPrivacyExpanded {
+                            ForEach(ArtworkPrivacyMode.allCases, id: \.self) { mode in
+                                playerDefaultChoice(mode.rawValue, selected: artworkPrivacyMode == mode) {
+                                    artworkPrivacyMode = mode
+                                    artworkPrivacyExpanded = false
+                                }
+                            }
+                        }
                     }
 
 
@@ -306,14 +319,19 @@ struct SettingsView: View {
 
     private func playerDefaultDisclosure(_ title: String, symbol: String, value: String,
                                          field: PlayerDefaultField) -> some View {
-        Button {
+        settingsDisclosure(title, symbol: symbol, value: value, expanded: expandedPlayerDefault == field) {
             expandedPlayerDefault = expandedPlayerDefault == field ? nil : field
-        } label: {
+        }
+    }
+
+    private func settingsDisclosure(_ title: String, symbol: String, value: String,
+                                    expanded: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 8) {
                 settingsLabel(title, symbol: symbol)
                 Spacer(minLength: 8)
                 Text(value).font(.subheadline).foregroundStyle(theme.palette.accent)
-                Image(systemName: expandedPlayerDefault == field ? "chevron.up" : "chevron.down")
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(.caption.weight(.semibold)).foregroundStyle(theme.palette.secondaryText)
                     .accessibilityHidden(true)
             }
