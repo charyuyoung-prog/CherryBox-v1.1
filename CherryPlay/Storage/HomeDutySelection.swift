@@ -3,6 +3,7 @@ import Foundation
 /// 仅保存当前出勤名单与08:30／18:30所属时段；不读取文件或人物档案。
 nonisolated struct HomeDutySelection: Codable, Equatable, Sendable {
     static let key = "home.duty.selection"
+    static let reunionKey = "home.reunion.selection"
     var period = ""
     var ids: [String] = []
 
@@ -31,7 +32,7 @@ nonisolated struct HomeDutySelection: Codable, Equatable, Sendable {
     }
 
     func updated(availableIDs: [String], at date: Date = .now,
-                 calendar: Calendar = .current, force: Bool = false) -> Self {
+                 calendar: Calendar = .current, force: Bool = false, limit: Int = 5) -> Self {
         var seen = Set<String>()
         let available = availableIDs.filter { seen.insert($0).inserted }
         // 尚无角色时不消耗本时段的自动更新机会。
@@ -44,15 +45,15 @@ nonisolated struct HomeDutySelection: Codable, Equatable, Sendable {
         if !force, period == currentPeriod {
             var retained = ids.filter(availableSet.contains)
             let retainedSet = Set(retained)
-            if retained.count < min(5, available.count) {
-                retained += available.filter { !retainedSet.contains($0) }.shuffled().prefix(5 - retained.count)
+            if retained.count < min(limit, available.count) {
+                retained += available.filter { !retainedSet.contains($0) }.shuffled().prefix(limit - retained.count)
             }
-            return Self(period: period, ids: Array(retained.prefix(5)))
+            return Self(period: period, ids: Array(retained.prefix(limit)))
         }
         var candidates = available.shuffled()
-        if candidates.count > 1, Array(candidates.prefix(5)) == ids {
+        if candidates.count > 1, Array(candidates.prefix(limit)) == ids {
             candidates.append(candidates.removeFirst())
         }
-        return Self(period: currentPeriod, ids: Array(candidates.prefix(5)))
+        return Self(period: currentPeriod, ids: Array(candidates.prefix(limit)))
     }
 }

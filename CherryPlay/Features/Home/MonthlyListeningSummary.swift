@@ -1087,7 +1087,7 @@ struct MonthlyListeningSummary: View {
     }
 
     private static let purchaseCalendarLimit = 35
-    private static let coverGalleryLimit = 28
+    private static let coverGalleryLimit = 32
 
     private func purchaseCoverGrid(
         _ entries: [RankedItem], total: Int, columnCount: Int, aspectRatio: CGFloat

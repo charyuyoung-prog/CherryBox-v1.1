@@ -34,6 +34,9 @@ struct HomeView: View {
     @ScaledMetric(relativeTo: .caption) private var invitationHeight: CGFloat = 220
     @State private var dutyPickIDs: [String] = []
     @AppStorage(HomeDutySelection.key) private var savedDutySelection = ""
+    @AppStorage(HomeDutySelection.reunionKey) private var savedReunionSelection = ""
+    @State private var reunionWorkID: UUID?
+    @State private var reunionLastListened: Date?
     @State private var dutyClockRevision = 0
     @State private var showingMonthlySummary = false
     @AppStorage(HomeHeaderPreferences.titleKey) private var headerTitle = "Cherry"
@@ -62,8 +65,31 @@ struct HomeView: View {
         // 按实际名单／时段比较，避免相同JSON的键顺序差异也触发偏好写入。
         if !entries.isEmpty, next != current { savedDutySelection = next.encoded }
     }
-    private func lastListened(_ work: Work) -> Date? {
-        WorkVisibility.visibleTracks(in: work).compactMap(\.lastListenedAt).max()
+    private func refreshHomeSelections(entries: [PickEntry]) {
+        refreshDutyPicks(entries: entries)
+        guard peopleLoaded, !HomeModulePreferences.hidden(hiddenModules).contains(.reunion),
+              Set(works.map(\.id)) == Set(pickSources.map(\.id)) else { return }
+
+        let now = Date.now
+        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: now) ?? now
+        let linkedIDs = Set(entries.flatMap(\.workIDs))
+        var candidates: [String] = []
+        var dates: [String: Date] = [:]
+        for work in works where linkedIDs.contains(work.id) {
+            let lastPlayback = WorkVisibility.visibleTracks(in: work).compactMap(\.lastListenedAt).max()
+            let restored = WorkListeningRecord.read(work.restoredListening)?.history.lastListened
+            guard let date = [lastPlayback, restored].compactMap({ $0 }).max(), date <= cutoff else { continue }
+            let id = work.id.uuidString
+            candidates.append(id)
+            dates[id] = date
+        }
+        let current = HomeDutySelection.read(savedReunionSelection)
+        let next = current.updated(availableIDs: candidates, at: now, limit: 1)
+        let selectedID = next.ids.first
+        let selectedDate = selectedID.flatMap { dates[$0] }
+        reunionWorkID = selectedDate == nil ? nil : selectedID.flatMap { UUID(uuidString: $0) }
+        reunionLastListened = selectedDate
+        if next != current { savedReunionSelection = next.encoded }
     }
     private func displayName(_ work: Work, entries visiblePicks: [PickEntry]) -> String {
         visiblePicks.first(where: { $0.workIDs.contains(work.id) })?.name ?? (hideWorkNames ? "" : work.displayTitle)
@@ -103,7 +129,7 @@ struct HomeView: View {
                 guard !isHomeVisible else { return }
                 isHomeVisible = true
                 refreshGreetingSelection(entries: visiblePicks, refresh: true)
-                refreshDutyPicks(entries: visiblePicks)
+                refreshHomeSelections(entries: visiblePicks)
             }
             .onDisappear { isHomeVisible = false }
             .foregroundStyle(theme.palette.primaryText)
@@ -117,12 +143,13 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
             .onChange(of: visiblePicks.map(\.id), initial: true) {
-                refreshDutyPicks(entries: visiblePicks)
+                refreshHomeSelections(entries: visiblePicks)
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active, isHomeVisible { refreshDutyPicks(entries: visiblePicks) }
+                if phase == .active, isHomeVisible { refreshHomeSelections(entries: visiblePicks) }
             }
-            .onChange(of: peopleLoaded) { if peopleLoaded { refreshDutyPicks(entries: visiblePicks) } }
+            .onChange(of: hiddenModules) { if isHomeVisible { refreshHomeSelections(entries: visiblePicks) } }
+            .onChange(of: peopleLoaded) { if peopleLoaded { refreshHomeSelections(entries: visiblePicks) } }
             .task(id: "\(isHomeVisible && scenePhase == .active)-\(dutyClockRevision)") {
                 guard isHomeVisible, scenePhase == .active else { return }
                 // 只等待下一次08:30／18:30，不轮询人物资料或反复随机。
@@ -131,12 +158,12 @@ struct HomeView: View {
                     do { try await Task.sleep(for: .seconds(max(0.1, next.timeIntervalSinceNow))) }
                     catch { return }
                     guard !Task.isCancelled else { return }
-                    refreshDutyPicks(entries: self.visiblePicks)
+                    refreshHomeSelections(entries: self.visiblePicks)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 dutyClockRevision &+= 1
-                if isHomeVisible { refreshDutyPicks(entries: visiblePicks) }
+                if isHomeVisible { refreshHomeSelections(entries: visiblePicks) }
             }
             .onChange(of: visiblePicks.map(\.id), initial: true) { refreshGreetingSelection(entries: visiblePicks) }
             .onChange(of: greetingSettings) { refreshGreetingSelection(entries: visiblePicks) }
@@ -390,20 +417,18 @@ struct HomeView: View {
     }
 
     private func reunionShelf(entries: [PickEntry]) -> some View {
-        let work = works.filter { work in
-            lastListened(work) != nil && entries.contains { $0.workIDs.contains(work.id) }
-        }.min { lastListened($0)! < lastListened($1)! }
+        let workID = reunionWorkID
         return HomeSection(title: "好久不见", accessory: { EmptyView() }) {
-            if let work, let entry = entries.first(where: { $0.workIDs.contains(work.id) }) {
+            if let workID, let entry = entries.first(where: { $0.workIDs.contains(workID) }) {
                 PersonNavigationLink(entry: entry, tagSuggestions: PickTags.unique(entries.flatMap(\.tags))) {
-                    HomeArtworkCard(cover: information[work.id]?.cover, minimumHeight: 140, leadingFraction: 0.55) {
+                    HomeArtworkCard(cover: information[workID]?.cover, minimumHeight: 140, leadingFraction: 0.55) {
                         VStack(alignment: .leading, spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(entry.name).font(.headline).lineLimit(2)
                                 Text(entry.actor.isEmpty ? "声优未填写" : "CV · \(entry.actor)").font(.caption.weight(.medium))
                                     .foregroundStyle(theme.palette.primaryText.opacity(0.85)).lineLimit(2)
                             }
-                            if let date = lastListened(work) {
+                            if let date = reunionLastListened {
                                 Text("上次相见 · \(date.formatted(date: .abbreviated, time: .omitted))")
                                     .font(.caption2).foregroundStyle(theme.palette.secondaryText.opacity(0.8))
                             }
@@ -417,7 +442,7 @@ struct HomeView: View {
                     }
                 }.buttonStyle(.plain).frame(maxWidth: .infinity)
                     .accessibilityHint("打开人物名片")
-            } else { emptyShelf("有了相见的记录，才会有久别的重逢。") }
+            } else { emptyShelf("暂时没有满 30 天没听的作品。") }
         }
     }
 
