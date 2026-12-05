@@ -37,7 +37,7 @@ struct MonthlyListeningSummary: View {
     @State private var photoMessage: String?
 
     private enum Page: Hashable {
-        case overview, works, voices, circles, characters, unheard, deals, expensive, purchaseListening, budget
+        case overview, works, voices, circles, characters, unheard, deals, purchaseListening, budget
     }
 
     private nonisolated struct RankedItem: Identifiable, Sendable {
@@ -82,10 +82,8 @@ struct MonthlyListeningSummary: View {
         let calendarPicks: [RankedItem]
         let budgetPicks: [RankedItem]
         let budgetCount: Int
-        let lowestPrices: [RankedItem]
-        let bestDiscounts: [RankedItem]
+        let biggestSavings: [RankedItem]
         let highestPrices: [RankedItem]
-        let smallestDiscounts: [RankedItem]
         let mostListened: [RankedItem]
         let leastListened: [RankedItem]
         let unheardCount: Int
@@ -93,7 +91,7 @@ struct MonthlyListeningSummary: View {
         let unit: PurchaseUnit
     }
 
-    private var pages: [Page] { kind == .purchase ? [.overview, .voices, .circles, .budget, .deals, .expensive, .purchaseListening] : [.overview, .works, .voices, .circles, .characters, .unheard] }
+    private var pages: [Page] { kind == .purchase ? [.overview, .voices, .circles, .budget, .deals, .purchaseListening] : [.overview, .works, .voices, .circles, .characters, .unheard] }
 
     private struct PreparedSummary {
         let date: Date
@@ -431,7 +429,7 @@ struct MonthlyListeningSummary: View {
                     poster(date, exporting: exporting, minimumHeight: height)
                 }
             case .works, .voices, .circles, .characters: rankingPoster(item, date: date, exporting: exporting, height: height)
-            case .deals, .expensive, .purchaseListening:
+            case .deals, .purchaseListening:
                 if let purchase { purchaseWorksPoster(item, report: purchase, exporting: exporting, height: height) }
             case .budget:
                 if let purchase {
@@ -483,7 +481,7 @@ struct MonthlyListeningSummary: View {
             missing = kind == .purchase ? "本月暂无可归属到社团的消费" : "本月收听的作品还没有社团资料"
         case .characters:
             entries = prepared?.characterRanking ?? []; title = "最熟悉的角色"; missing = "本月收听的作品还没有关联角色"
-        case .overview, .unheard, .deals, .expensive, .purchaseListening, .budget:
+        case .overview, .unheard, .deals, .purchaseListening, .budget:
             entries = []; title = ""; missing = ""
         }
         let dateTitle = "\(calendar.component(.year, from: date).formatted(.number.grouping(.never))) 年 \(calendar.component(.month, from: date)) 月"
@@ -971,7 +969,7 @@ struct MonthlyListeningSummary: View {
                 Color.clear.frame(height: 14).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(page == .deals ? "买得最划算" : page == .expensive ? "这些买得最贵" : "买回来，听了多久").font(.system(.largeTitle, design: .rounded).weight(.bold))
+                Text(page == .deals ? "省在哪，花在哪" : "买回来，听了多久").font(.system(.largeTitle, design: .rounded).weight(.bold))
                 Text("\(year) 年 \(month) 月").font(.subheadline.weight(.medium))
                     .foregroundStyle(theme.palette.secondaryText)
             }
@@ -987,11 +985,8 @@ struct MonthlyListeningSummary: View {
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(summaryTint, in: RoundedRectangle(cornerRadius: 18))
-                dealGroup("入手价最低", entries: report.lowestPrices, emptyText: "暂无购入价", horizontal: true)
-                dealGroup("折扣最大", entries: report.bestDiscounts, emptyText: "暂无可比较的折扣", horizontal: true)
-            } else if page == .expensive {
-                dealGroup("入手价最高", entries: report.highestPrices, emptyText: "本月暂无已填写的购入价", horizontal: true)
-                dealGroup("优惠最少", entries: report.smallestDiscounts, emptyText: "本月暂无可对比的价格", horizontal: true)
+                dealGroup("优惠最多", entries: report.biggestSavings, emptyText: "本月暂无可比较的优惠", horizontal: true)
+                dealGroup("入手价最高", entries: report.highestPrices, emptyText: "本月暂无其他已填写购入价的作品", horizontal: true)
             } else {
                 dealGroup("听得最多", entries: report.mostListened, emptyText: "本月购入的作品暂无收听记录")
                 dealGroup("听得最少", entries: report.leastListened, emptyText: "本月暂无可统计的购入作品")
@@ -1092,7 +1087,7 @@ struct MonthlyListeningSummary: View {
     }
 
     private static let purchaseCalendarLimit = 35
-    private static let coverGalleryLimit = 15
+    private static let coverGalleryLimit = 28
 
     private func purchaseCoverGrid(
         _ entries: [RankedItem], total: Int, columnCount: Int, aspectRatio: CGFloat
@@ -1144,6 +1139,7 @@ struct MonthlyListeningSummary: View {
                     .foregroundStyle(theme.palette.secondaryText)
             } else {
                 purchaseCoverGrid(entries, total: total, columnCount: 4, aspectRatio: 1.24)
+                    .frame(maxWidth: 420)
             }
         }
         .foregroundStyle(theme.palette.primaryText)
@@ -1320,25 +1316,21 @@ struct MonthlyListeningSummary: View {
                 if $0.price != $1.price { return $0.price < $1.price }
                 return $0.record.id.uuidString < $1.record.id.uuidString
             }
-            let lowest = priced.prefix(min(6, (priced.count + 1) / 2))
             let budgetItems = compatibleUnits ? priced.filter { $0.price < 500 } : []
             let budget = budgetItems.prefix(Self.coverGalleryLimit)
             let calendarRecords = current.sorted {
                 if $0.date != $1.date { return ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
                 return $0.id.uuidString < $1.id.uuidString
             }.prefix(Self.purchaseCalendarLimit)
-            let highest = priced.reversed().prefix(min(6, priced.count / 2))
-            let priceRankIDs = Set(lowest.map { $0.record.id } + highest.map { $0.record.id })
-            let discounts = comparable.filter {
-                $0.original > 0 && !priceRankIDs.contains($0.purchase.record.id)
-            }.sorted {
-                if $0.savedRate != $1.savedRate { return $0.savedRate > $1.savedRate }
+            let discounted = comparable.filter { $0.original > $0.purchase.price }.sorted {
+                let left = $0.original - $0.purchase.price
+                let right = $1.original - $1.purchase.price
+                if left != right { return left > right }
                 return $0.purchase.record.id.uuidString < $1.purchase.record.id.uuidString
-            }
-            let discounted = discounts.filter { $0.savedRate > 0 }
-                .prefix(min(6, (discounts.count + 1) / 2))
+            }.prefix(6)
             let discountedIDs = Set(discounted.map { $0.purchase.record.id })
-            let smallest = discounts.reversed().filter { !discountedIDs.contains($0.purchase.record.id) }.prefix(6)
+            let highest = priced.reversed().filter { !discountedIDs.contains($0.record.id) }.prefix(6)
+            let originals = Dictionary(uniqueKeysWithValues: comparable.map { ($0.purchase.record.id, $0) })
             let listeningExcluded = ReviewExclusions.decode(exclusions)
             let listeningRecords = current.filter { !listeningExcluded.contains($0.id) }
             let listeningIDs = Set(listeningRecords.map(\.id))
@@ -1360,12 +1352,10 @@ struct MonthlyListeningSummary: View {
                 }
                 return $0.id.uuidString < $1.id.uuidString
             }.prefix(4)
-            var displayed = lowest.map { $0.record }
-            displayed.append(contentsOf: highest.map { $0.record })
+            var displayed = highest.map { $0.record }
             displayed.append(contentsOf: budget.map { $0.record })
             displayed.append(contentsOf: calendarRecords)
             displayed.append(contentsOf: discounted.map { $0.purchase.record })
-            displayed.append(contentsOf: smallest.map { $0.purchase.record })
             displayed.append(contentsOf: most)
             displayed.append(contentsOf: least)
             for record in displayed {
@@ -1430,10 +1420,13 @@ struct MonthlyListeningSummary: View {
                 return rankedWork(record, value: duration,
                                   detail: "购入价 \(unit.money(record.price))")
             }
-            let lowestPrices = lowest.map(priceRow)
-            let bestDiscounts = discounted.map(discountRow)
-            let highestPrices = highest.map(priceRow)
-            let smallestDiscounts = smallest.map(discountRow)
+            let biggestSavings = discounted.map(discountRow)
+            let highestPrices = highest.map { item in
+                if let original = originals[item.record.id], original.original > 0 {
+                    return discountRow(original)
+                }
+                return rankedWork(item.record, value: unit.money(item.price), detail: "暂无折扣资料")
+            }
             let mostListened = most.map(listeningRow)
             let leastListened = least.map(listeningRow)
             let savings = comparable.isEmpty ? nil : comparable.reduce(Decimal.zero) { $0 + ($1.original - $1.purchase.price) }
@@ -1443,9 +1436,8 @@ struct MonthlyListeningSummary: View {
                                       calendarPicks: calendarRecords.map { rankedWork($0, value: unit.money($0.price)) },
                                       budgetPicks: budget.map(priceRow),
                                       budgetCount: budgetItems.count,
-                                      lowestPrices: lowestPrices,
-                                      bestDiscounts: bestDiscounts, highestPrices: highestPrices,
-                                      smallestDiscounts: smallestDiscounts, mostListened: mostListened,
+                                      biggestSavings: biggestSavings, highestPrices: highestPrices,
+                                      mostListened: mostListened,
                                       leastListened: leastListened,
                                       unheardCount: listeningRecords.count - listened.count,
                                       savings: savings, unit: unit)
